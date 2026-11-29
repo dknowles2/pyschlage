@@ -30,10 +30,12 @@ from ..user import User
 class Lock:
     """A Schlage WiFi lock.
 
-    This is an immutable snapshot of the lock's state at the time it was
-    fetched. Methods on :class:`pyschlage.aio.Schlage` that change the lock
-    return a new ``Lock`` rather than modifying this one, and two snapshots
-    compare equal when the state they describe is the same.
+    This is a frozen snapshot of the lock's state at the time it was fetched.
+    Methods on :class:`pyschlage.aio.Schlage` that change the lock return a new
+    ``Lock`` and leave this one as it was, and two snapshots compare equal when
+    the state they describe is the same. The values it holds, such as
+    :attr:`users` and :attr:`lock_state_metadata`, are ordinary objects; treat
+    them as read-only.
     """
 
     device_id: str

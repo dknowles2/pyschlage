@@ -157,10 +157,6 @@ caller can cheaply tell whether anything changed.
    :members:
    :undoc-members:
 
-.. autoclass:: pyschlage.aio.Notification
-   :members:
-   :undoc-members:
-
 The network seam is a :class:`Transport <pyschlage.aio.Transport>`. Supply an
 implementation of it to :meth:`Schlage.from_transport
 <pyschlage.aio.Schlage.from_transport>` to reach the service some other way,

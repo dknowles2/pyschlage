@@ -1,6 +1,7 @@
 """Tests for the asynchronous API client."""
 
 from dataclasses import replace
+import threading
 from typing import Any
 from unittest import mock
 
@@ -92,6 +93,25 @@ class TestConstruction:
         # The session was not ours, so closing the client leaves it open.
         await schlage.close()
         session.close.assert_not_called()
+
+    async def test_authenticate_builds_auth_off_the_event_loop(
+        self, transport: FakeTransport
+    ) -> None:
+        # Auth's Cognito client reads botocore's data files as it is built.
+        threads = []
+
+        def fake_auth(*args: Any) -> mock.Mock:
+            threads.append(threading.current_thread())
+            return mock.Mock()
+
+        transport.returns({"identityId": USER_ID})
+        with (
+            mock.patch("pyschlage.aio.client.Auth", side_effect=fake_auth),
+            mock.patch("pyschlage.aio.client.AiohttpTransport", return_value=transport),
+        ):
+            await Schlage.authenticate("user", "pass", session=mock.AsyncMock())
+        assert threads
+        assert threads[0] is not threading.main_thread()
 
     async def test_authenticate_owns_the_session_it_creates(
         self, transport: FakeTransport
@@ -485,6 +505,43 @@ class TestAccessCodes:
         assert notification.json is not None
         assert notification.json["filterValue"] == "Renamed"
 
+    async def test_added_code_deletes_the_notification_it_created(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        notification_json: dict[str, Any],
+    ) -> None:
+        saved = dict(notification_json, notificationId=f"{USER_ID}___new_code__")
+        transport.returns({"accesscodeId": "__new_code__"}, saved)
+        new_code = NewAccessCode(name="New code", code="1234", notify_on_use=True)
+        added = await schlage.add_access_code(wifi_lock_snapshot, new_code)
+
+        transport.requests.clear()
+        await schlage.delete_access_code(added)
+        assert transport.requests[1] == request.delete_notification(
+            f"{USER_ID}___new_code__"
+        )
+
+    async def test_updated_code_keeps_the_notification_it_created(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        access_code_snapshot: AccessCode,
+        notification_json: dict[str, Any],
+    ) -> None:
+        # A code with no notification gets one created on its first update.
+        transport.returns(None, notification_json)
+        updated = await schlage.update_access_code(access_code_snapshot)
+        assert transport.requests[1].method == "post"
+
+        # That notification exists now, so the next update changes it in place
+        # rather than creating it again, which the service would refuse.
+        transport.requests.clear()
+        transport.returns(None, notification_json)
+        await schlage.update_access_code(replace(updated, name="Renamed"))
+        assert transport.requests[1].method == "put"
+
     async def test_update_access_code_updates_an_existing_notification(
         self,
         schlage: Schlage,
@@ -607,3 +664,37 @@ class TestAccessCodes:
         assert transport.requests[1] == request.delete_notification(
             "<user-id>___access_code_uuid__"
         )
+
+    async def test_delete_access_code_ignores_a_notification_already_gone(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        access_code_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        code = AccessCode.from_json(
+            access_code_json,
+            device_id="__wifi_uuid__",
+            device_type="be489wifi",
+            notification=Notification.from_json(notification_json),
+        )
+        transport.returns(None, UnknownError("gone", status_code=404))
+        await schlage.delete_access_code(code)
+        assert len(transport.requests) == 2
+
+    async def test_delete_access_code_reraises_other_notification_errors(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        access_code_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        code = AccessCode.from_json(
+            access_code_json,
+            device_id="__wifi_uuid__",
+            device_type="be489wifi",
+            notification=Notification.from_json(notification_json),
+        )
+        transport.returns(None, UnknownError("boom", status_code=500))
+        with pytest.raises(UnknownError, match="boom"):
+            await schlage.delete_access_code(code)

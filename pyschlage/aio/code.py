@@ -28,7 +28,12 @@ class NewAccessCode:
     """User-specified name for the access code."""
 
     code: str = ""
-    """The access code."""
+    """The access code.
+
+    Must be a string of ``4`` to ``8`` digits. Leading zeros are significant
+    and must be included, since the code's length is sent to the lock along
+    with the code itself.
+    """
 
     schedule: MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None = (
         None
@@ -59,8 +64,8 @@ class NewAccessCode:
 class AccessCode:
     """An access code for a lock.
 
-    This is an immutable snapshot of the code as it was last fetched. Build a
-    modified copy with :func:`dataclasses.replace` and commit it with
+    This is a frozen snapshot of the code as it was last fetched; its schedule
+    is an ordinary object, so treat it as read-only. Build a modified copy with :func:`dataclasses.replace` and commit it with
     :meth:`pyschlage.aio.Schlage.update_access_code`.
     """
 
@@ -77,7 +82,12 @@ class AccessCode:
     """User-specified name for the access code."""
 
     code: str = ""
-    """The access code."""
+    """The access code.
+
+    Must be a string of ``4`` to ``8`` digits. Leading zeros are significant
+    and must be included, since the code's length is sent to the lock along
+    with the code itself.
+    """
 
     schedule: MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None = (
         None

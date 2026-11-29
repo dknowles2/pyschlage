@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -39,9 +40,10 @@ def _device_id(lock: Lock | str) -> str:
 class Schlage:
     """Asynchronous API for interacting with the Schlage WiFi cloud service.
 
-    All state is returned as immutable snapshots. Methods that change a lock
-    return the updated :class:`pyschlage.aio.Lock` rather than mutating the one
-    passed in.
+    State is returned as frozen snapshots. Methods that change a lock return
+    an updated :class:`pyschlage.aio.Lock` and leave the one passed in as it
+    was. The values a snapshot holds, such as its users, schedules and lock
+    state metadata, are ordinary objects; treat them as read-only.
     """
 
     def __init__(
@@ -90,7 +92,10 @@ class Schlage:
         if session is None:
             owned_session = session = aiohttp.ClientSession()
         try:
-            transport = AiohttpTransport(Auth(username, password), session)
+            # Building the Cognito client loads botocore's service data from
+            # disk, which must not block the event loop.
+            auth = await asyncio.to_thread(Auth, username, password)
+            transport = AiohttpTransport(auth, session)
             user_id = await cls._fetch_user_id(transport)
         except BaseException:
             if owned_session is not None:
@@ -144,6 +149,10 @@ class Schlage:
 
     async def get_lock(self, lock: Lock | str) -> Lock:
         """Fetches the current state of a single lock.
+
+        Pass the previous snapshot rather than a device id to keep track of who
+        last changed the lock. The service omits that on some polls, and only a
+        snapshot has the earlier value to carry over.
 
         :param lock: The lock, or its device id.
         :type lock: pyschlage.aio.Lock or str
@@ -290,12 +299,14 @@ class Schlage:
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        notifications = await self._get_access_code_notifications(lock.device_id)
-        resp = await self._transport.send(
-            request.get_access_codes(
-                lock.device_id,
-                limit=access_code_limit(lock.device_type, lock.max_user_codes),
-            )
+        notifications, resp = await asyncio.gather(
+            self._get_access_code_notifications(lock.device_id),
+            self._transport.send(
+                request.get_access_codes(
+                    lock.device_id,
+                    limit=access_code_limit(lock.device_type, lock.max_user_codes),
+                )
+            ),
         )
         return [
             AccessCode.from_json(
@@ -315,6 +326,8 @@ class Schlage:
         :param code: The access code to add.
         :type code: pyschlage.aio.NewAccessCode
         :rtype: pyschlage.aio.AccessCode
+        :raise pyschlage.exceptions.InvalidCodeError: When the code is not 4 to
+            8 digits.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
@@ -333,8 +346,9 @@ class Schlage:
             notify_on_use=code.notify_on_use,
             disabled=code.disabled,
         )
-        await self._save_access_code_notification(added)
-        return added
+        return replace(
+            added, _notification=await self._save_access_code_notification(added)
+        )
 
     async def update_access_code(self, code: AccessCode) -> AccessCode:
         """Commits changes to an existing access code.
@@ -344,14 +358,17 @@ class Schlage:
         :param code: The access code to update.
         :type code: pyschlage.aio.AccessCode
         :rtype: pyschlage.aio.AccessCode
+        :raise pyschlage.exceptions.InvalidCodeError: When the code is not 4 to
+            8 digits.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
         await self._transport.send(
             request.send_command(code.device_id, UPDATE_ACCESS_CODE, code.to_json())
         )
-        await self._save_access_code_notification(code)
-        return code
+        return replace(
+            code, _notification=await self._save_access_code_notification(code)
+        )
 
     async def delete_access_code(self, code: AccessCode) -> None:
         """Deletes an access code.
@@ -365,9 +382,15 @@ class Schlage:
             request.send_command(code.device_id, DELETE_ACCESS_CODE, code.to_json())
         )
         if code._notification is not None:
-            await self._transport.send(
-                request.delete_notification(code._notification.notification_id)
-            )
+            try:
+                await self._transport.send(
+                    request.delete_notification(code._notification.notification_id)
+                )
+            except UnknownError as ex:
+                # Already gone, which is the outcome wanted. Raising here would
+                # report a failure for a code that has been deleted.
+                if ex.status_code != HTTPStatus.NOT_FOUND:
+                    raise
 
     # -- Internals ---------------------------------------------------------
 
@@ -398,7 +421,12 @@ class Schlage:
             notifications[access_code_id] = notification
         return notifications
 
-    async def _save_access_code_notification(self, code: AccessCode) -> None:
+    async def _save_access_code_notification(self, code: AccessCode) -> Notification:
+        """Creates or updates the notification for an access code.
+
+        Returns the notification as the service saved it, which the code has to
+        carry so that a later update or delete can find it.
+        """
         existing = code._notification
         notification = Notification(
             notification_id=id_for_access_code(self._user_id, code.access_code_id),
@@ -411,24 +439,24 @@ class Schlage:
         )
         if existing is not None and existing.created_at is not None:
             try:
-                await self._transport.send(
+                resp = await self._transport.send(
                     request.update_notification(
                         notification.notification_id, notification.to_json()
                     )
                 )
-                return
+                return _saved(notification, resp)
             except UnknownError as ex:
                 # The service no longer has it, so create it again instead.
                 if ex.status_code != HTTPStatus.NOT_FOUND:
                     raise
-        await self._create_notification(notification)
+        return _saved(notification, await self._create_notification(notification))
 
-    async def _create_notification(self, notification: Notification) -> None:
+    async def _create_notification(self, notification: Notification) -> Any:
         create = request.create_notification(
             notification.device_id, notification.to_json()
         )
         try:
-            await self._transport.send(create)
+            return await self._transport.send(create)
         except UnknownError as ex:
             # A stale copy already holds this id. Replace it.
             if ex.status_code != HTTPStatus.CONFLICT:
@@ -436,7 +464,19 @@ class Schlage:
             await self._transport.send(
                 request.delete_notification(notification.notification_id)
             )
-            await self._transport.send(create)
+            return await self._transport.send(create)
+
+
+def _saved(sent: Notification, resp: Any) -> Notification:
+    """Returns the notification the service saved, as its reply describes it.
+
+    The reply carries the creation time that tells a later save to update
+    rather than create. A reply that is not a notification leaves what was
+    sent.
+    """
+    if isinstance(resp, dict):
+        return Notification.from_json(resp)
+    return sent
 
 
 def _refreshed(previous: Lock, json: Any) -> Lock:
