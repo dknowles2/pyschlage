@@ -190,14 +190,16 @@ class Auth:
     def invalidate_access_token(self, token: str) -> None:
         """Marks a token the service rejected, so the next call mints another.
 
-        Only ``token`` is marked. A token minted since it was handed out, by
-        another task or thread, is left alone.
+        Only ``token`` is marked, and only while it is still the current token.
+        A late rejection of a token already replaced must not overwrite the
+        mark on the one that replaced it, which may itself have been rejected.
 
         :param token: The access token the service rejected.
         :type token: str
         :meta private:
         """
-        self._rejected_token = token
+        if self.cognito.access_token == token:
+            self._rejected_token = token
 
     def _loop_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()

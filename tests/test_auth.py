@@ -557,6 +557,21 @@ class TestAsyncAccessToken:
         assert await async_auth.async_access_token() == current
         assert cognito.renew_calls == 1
 
+    async def test_late_rejection_keeps_the_current_token_rejected(
+        self, async_auth: _auth.Auth, cognito: FakeCognito
+    ) -> None:
+        # Task A's token_2 is rejected; then task B's in-flight request, sent
+        # with the token_1 that token_2 replaced, is rejected late. token_2
+        # must stay rejected, or task A's retry would reuse it.
+        token_1 = await async_auth.async_access_token()
+        cognito.renew_access_token()
+        token_2 = cognito.access_token
+        assert token_2
+        async_auth.invalidate_access_token(token_2)
+        async_auth.invalidate_access_token(token_1)
+        token_3 = await async_auth.async_access_token()
+        assert token_3 not in (token_1, token_2)
+
     async def test_waits_for_a_renewal_on_the_sync_path(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
