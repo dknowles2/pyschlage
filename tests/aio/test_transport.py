@@ -1,0 +1,294 @@
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any, cast
+
+import aiohttp
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+import pytest
+
+from pyschlage.aio.transport import AiohttpTransport
+from pyschlage.auth import API_KEY, Auth
+from pyschlage.exceptions import NotAuthorizedError, UnknownError
+from pyschlage.request import Request
+
+
+class StubAuth:
+    """An Auth that hands out tokens without talking to Cognito.
+
+    A rejected token is replaced by the next one numbered after it.
+    """
+
+    def __init__(self) -> None:
+        self.token = "<token>"
+        self.rejected: list[str] = []
+
+    async def async_access_token(self) -> str:
+        return self.token
+
+    def invalidate_access_token(self, token: str) -> None:
+        self.rejected.append(token)
+        self.token = f"<token-{len(self.rejected)}>"
+
+
+class FakeService:
+    """A real HTTP server that records requests and serves canned responses."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        self.body: Any = {"ok": True}
+        self.content_type = "application/json"
+        self.raw_body: bytes | None = None
+        self.delay = 0.0
+        # Statuses to answer with first, one per request, before ``status``.
+        self.statuses: list[int] = []
+        self.requests: list[dict[str, Any]] = []
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.requests.append(
+            {
+                "method": request.method,
+                "path": request.path,
+                "query": dict(request.query),
+                "headers": dict(request.headers),
+                "json": await request.json() if request.can_read_body else None,
+            }
+        )
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return web.Response(
+            body=(
+                self.raw_body
+                if self.raw_body is not None
+                else web.json_response(self.body).body
+            ),
+            status=self.statuses.pop(0) if self.statuses else self.status,
+            content_type=self.content_type,
+        )
+
+
+@pytest.fixture
+def service() -> FakeService:
+    return FakeService()
+
+
+@pytest.fixture
+def auth() -> StubAuth:
+    return StubAuth()
+
+
+@pytest.fixture
+async def base_url(service: FakeService) -> AsyncIterator[str]:
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", service.handle)
+    server = TestServer(app)
+    await server.start_server()
+    yield str(server.make_url("")).rstrip("/")
+    await server.close()
+
+
+@pytest.fixture
+async def transport(auth: StubAuth, base_url: str) -> AsyncIterator[AiohttpTransport]:
+    async with aiohttp.ClientSession() as session:
+        yield AiohttpTransport(cast(Auth, auth), session, base_url=base_url)
+
+
+class TestSend:
+    async def test_returns_decoded_json(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.body = {"identityId": "abc"}
+        got = await transport.send(Request("get", "users/@me"))
+        assert got == {"identityId": "abc"}
+
+    async def test_sends_auth_headers(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(Request("get", "users/@me"))
+        headers = service.requests[0]["headers"]
+        assert headers["Authorization"] == "Bearer <token>"
+        assert headers["X-Api-Key"] == API_KEY
+
+    async def test_strips_leading_slash(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(Request("get", "/devices"))
+        assert service.requests[0]["path"] == "/devices"
+
+    async def test_stringifies_params(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(
+            Request("get", "devices", params={"limit": 10, "sort": "desc"})
+        )
+        assert service.requests[0]["query"] == {"limit": "10", "sort": "desc"}
+
+    async def test_omits_none_params(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(
+            Request("post", "notifications", params={"deviceId": None, "a": 1})
+        )
+        assert service.requests[0]["query"] == {"a": "1"}
+
+    async def test_tolerates_trailing_slash_on_base_url(
+        self, auth: StubAuth, base_url: str, service: FakeService
+    ) -> None:
+        async with aiohttp.ClientSession() as session:
+            transport = AiohttpTransport(cast(Auth, auth), session, f"{base_url}/")
+            await transport.send(Request("get", "/devices"))
+        assert service.requests[0]["path"] == "/devices"
+
+    async def test_omits_empty_params(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(Request("get", "devices", params={}))
+        assert service.requests[0]["query"] == {}
+
+    async def test_sends_json_body(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(
+            Request("put", "devices/abc", json={"attributes": {"a": 1}})
+        )
+        assert service.requests[0]["json"] == {"attributes": {"a": 1}}
+
+    async def test_tolerates_wrong_content_type(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.content_type = "text/plain"
+        service.body = {"ok": True}
+        assert await transport.send(Request("get", "devices")) == {"ok": True}
+
+
+class TestTimeout:
+    async def test_applies_its_own_timeout(
+        self, auth: StubAuth, base_url: str, service: FakeService
+    ) -> None:
+        service.delay = 0.2
+        async with aiohttp.ClientSession() as session:
+            transport = AiohttpTransport(
+                cast(Auth, auth),
+                session,
+                base_url,
+                timeout=aiohttp.ClientTimeout(total=0.05),
+            )
+            with pytest.raises(TimeoutError):
+                await transport.send(Request("get", "devices"))
+
+    async def test_none_defers_to_the_session(
+        self, auth: StubAuth, base_url: str, service: FakeService
+    ) -> None:
+        service.delay = 0.2
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=0.05)
+        ) as session:
+            transport = AiohttpTransport(
+                cast(Auth, auth), session, base_url, timeout=None
+            )
+            with pytest.raises(TimeoutError):
+                await transport.send(Request("get", "devices"))
+
+    async def test_default_overrides_the_session(
+        self, auth: StubAuth, base_url: str, service: FakeService
+    ) -> None:
+        service.delay = 0.2
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=0.05)
+        ) as session:
+            transport = AiohttpTransport(cast(Auth, auth), session, base_url)
+            assert await transport.send(Request("get", "devices")) == {"ok": True}
+
+
+class TestRejectedToken:
+    async def test_retries_once_with_a_new_token(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.statuses = [401]
+        assert await transport.send(Request("get", "devices")) == {"ok": True}
+        assert auth.rejected == ["<token>"]
+        assert [r["headers"]["Authorization"] for r in service.requests] == [
+            "Bearer <token>",
+            "Bearer <token-1>",
+        ]
+
+    async def test_gives_up_after_one_retry(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.status = 401
+        service.body = {"message": "nope"}
+        with pytest.raises(NotAuthorizedError, match="nope"):
+            await transport.send(Request("get", "devices"))
+        assert len(service.requests) == 2
+
+    async def test_does_not_retry_forbidden(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.status = 403
+        with pytest.raises(NotAuthorizedError):
+            await transport.send(Request("get", "devices"))
+        assert len(service.requests) == 1
+        assert auth.rejected == []
+
+
+class TestErrors:
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_not_authorized(
+        self, transport: AiohttpTransport, service: FakeService, status: int
+    ) -> None:
+        service.status = status
+        service.body = {"message": "nope"}
+        with pytest.raises(NotAuthorizedError, match="nope"):
+            await transport.send(Request("get", "devices"))
+
+    async def test_unknown_error_uses_message(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.status = 500
+        service.body = {"message": "boom"}
+        with pytest.raises(UnknownError, match="boom"):
+            await transport.send(Request("get", "devices"))
+
+    async def test_unknown_error_without_message(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.status = 500
+        service.body = ["not", "a", "dict"]
+        with pytest.raises(UnknownError):
+            await transport.send(Request("get", "devices"))
+
+    @pytest.mark.parametrize("body", [{}, {"message": None}, {"message": ""}])
+    async def test_unknown_error_falls_back_to_reason(
+        self, transport: AiohttpTransport, service: FakeService, body: Any
+    ) -> None:
+        service.status = 500
+        service.body = body
+        with pytest.raises(UnknownError, match="Internal Server Error"):
+            await transport.send(Request("get", "devices"))
+
+    @pytest.mark.parametrize("status", [404, 409, 500])
+    async def test_unknown_error_carries_status_code(
+        self, transport: AiohttpTransport, service: FakeService, status: int
+    ) -> None:
+        service.status = status
+        with pytest.raises(UnknownError) as excinfo:
+            await transport.send(Request("get", "devices"))
+        assert excinfo.value.status_code == status
+
+    async def test_error_page_that_is_not_json(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.status = 502
+        service.content_type = "text/html"
+        service.raw_body = b"<html>upstream unavailable</html>"
+        with pytest.raises(UnknownError, match="Bad Gateway") as excinfo:
+            await transport.send(Request("get", "devices"))
+        assert excinfo.value.status_code == 502
+
+    async def test_success_that_is_not_json_still_raises(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.content_type = "text/html"
+        service.raw_body = b"<html>surprise</html>"
+        with pytest.raises(ValueError):
+            await transport.send(Request("get", "devices"))
