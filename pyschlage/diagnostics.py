@@ -36,12 +36,14 @@ from typing import Any, TextIO
 
 from requests import Response
 
+from . import request
 from .api import Schlage
 from .auth import BASE_URL, Auth
 from .code import AccessCode
-from .device import Device, DeviceType
+from .common import send
+from .device import WIFI_DEVICE_TYPES, DeviceType
 from .exceptions import Error
-from .lock import _WIFI_DEVICE_TYPE_PREFIXES, Lock
+from .lock import Lock
 
 REPORT_VERSION = 1
 """Version of the JSON report schema produced by this module."""
@@ -84,7 +86,7 @@ def _pyschlage_version() -> str:
 
 def _flip_auto_lock_time(lock: Lock) -> int:
     # Prefer a non-zero delay so the probe doesn't just turn auto-lock off.
-    candidates = [t for t in lock._auto_lock_times() if t != lock.auto_lock_time]
+    candidates = [t for t in lock.auto_lock_times() if t != lock.auto_lock_time]
     return next((t for t in candidates if t), candidates[0])
 
 
@@ -536,7 +538,7 @@ class _Collector:
         return f"{len(users)} user(s)", {"count": len(users)}
 
     def _check_devices(self) -> tuple[str | None, dict[str, Any]]:
-        resp = self._auth.request("get", Device.request_path())
+        resp = send(self._auth, request.get_devices())
         device_types = []
         for device_json in resp.json():
             self._redact(device_json.get("deviceId", ""), "<device-id>")
@@ -584,11 +586,7 @@ class _Collector:
         )
         diag.classified_as_wifi = lock._is_wifi_lock()
         diag.matched_wifi_prefix = next(
-            (
-                p.value
-                for p in _WIFI_DEVICE_TYPE_PREFIXES
-                if lock.device_type.startswith(p)
-            ),
+            (p.value for p in WIFI_DEVICE_TYPES if lock.device_type.startswith(p)),
             None,
         )
         detail = (
@@ -1013,12 +1011,12 @@ class _Collector:
         if wifi_ok and not bridge_ok and not diag.classified_as_wifi:
             diag.suggested_fixes.append(
                 f"treat {prefix!r} as a WiFi lock: add it to "
-                "_WIFI_DEVICE_TYPE_PREFIXES in pyschlage/lock.py"
+                "WIFI_DEVICE_TYPES in pyschlage/device.py"
             )
         if bridge_ok and not wifi_ok and diag.classified_as_wifi:
             diag.suggested_fixes.append(
                 f"{prefix!r} should not be treated as a WiFi lock: remove it from "
-                "_WIFI_DEVICE_TYPE_PREFIXES in pyschlage/lock.py"
+                "WIFI_DEVICE_TYPES in pyschlage/device.py"
             )
 
     # Driver.

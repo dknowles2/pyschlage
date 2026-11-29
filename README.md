@@ -108,7 +108,7 @@ each lock and the pyschlage changes needed for full support:
 #### pyschlage changes needed for full support
 
 - add device type 'be999' ('be999wifi') to pyschlage.device.DeviceType
-- treat 'be999' as a WiFi lock: add it to _WIFI_DEVICE_TYPE_PREFIXES in pyschlage/lock.py
+- treat 'be999' as a WiFi lock: add it to WIFI_DEVICE_TYPES in pyschlage/device.py
 ```
 
 Because the run modifies the lock, it asks for confirmation first and warns

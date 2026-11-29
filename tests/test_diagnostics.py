@@ -441,7 +441,7 @@ class TestCollectWithWrites:
             "add device type 'be999' ('be999wifi') to pyschlage.device.DeviceType",
             (
                 "treat 'be999' as a WiFi lock: add it to "
-                "_WIFI_DEVICE_TYPE_PREFIXES in pyschlage/lock.py"
+                "WIFI_DEVICE_TYPES in pyschlage/device.py"
             ),
         ]
         assert "suggested fix: add device type 'be999'" in out.getvalue()
@@ -461,7 +461,7 @@ class TestCollectWithWrites:
         assert diag.suggested_fixes == [
             (
                 "'be489' should not be treated as a WiFi lock: remove it from "
-                "_WIFI_DEVICE_TYPE_PREFIXES in pyschlage/lock.py"
+                "WIFI_DEVICE_TYPES in pyschlage/device.py"
             )
         ]
         assert diag.cleanup_failures == []
