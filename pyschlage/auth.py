@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 import json
 import threading
@@ -31,6 +33,10 @@ CLIENT_ID = "t5836cptp2s1il0u9lki03j5"
 CLIENT_SECRET = "1kfmt18bgaig51in4j4v1j3jbe7ioqtjhle5o6knqc5dat0tpuvo"
 USER_POOL_REGION = "us-west-2"
 USER_POOL_ID = USER_POOL_REGION + "_2zhrVs9d4"
+
+# Renew the access token this long before it actually expires, so that it
+# cannot lapse in between the expiry check and the request that uses it.
+_EXPIRY_SKEW = timedelta(seconds=60)
 
 _R = TypeVar("_R")
 _Req = TypeVar("_Req", requests.Request, requests.PreparedRequest)
@@ -110,6 +116,11 @@ class _ThreadSafeRequestsSrpAuth(utils.RequestsSrpAuth):
             return super().__call__(request)
 
 
+def _token_expires_at(token: str) -> datetime:
+    """Returns the expiry time of a JWT, without verifying its signature."""
+    return datetime.fromtimestamp(_decode_jwt_payload(token)["exp"], tz=UTC)
+
+
 class Auth:
     """Handles authentication for the Schlage WiFi cloud service."""
 
@@ -132,8 +143,14 @@ class Auth:
             password=password,
             cognito=self.cognito,
         )
+        self._password = password
         self._user_id: str | None = None
         self._user_id_lock = threading.Lock()
+        # Created on first use, per event loop. An asyncio.Lock binds to the
+        # loop that first contends on it, so one made here would break an Auth
+        # reused across asyncio.run() calls.
+        self._async_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+        self._rejected_token: str | None = None
 
     @_translate_auth_errors
     def authenticate(self):
@@ -143,6 +160,85 @@ class Auth:
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
         self.auth(requests.Request())
+
+    async def async_access_token(self) -> str:
+        """Returns a valid access token, minting a new one if needed.
+
+        The Cognito library is synchronous, so minting and renewal are
+        dispatched to a worker thread. That is only paid when a token is
+        actually minted (roughly once an hour); the common path checks the
+        cached token's expiry locally and does no I/O at all.
+
+        :rtype: str
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        :meta private:
+        """
+        # Read once, so the token checked is the token returned even if a
+        # thread on the synchronous path renews in between.
+        token = self.cognito.access_token
+        if not self._needs_token(token):
+            return token
+
+        async with self._loop_lock():
+            # Another task may have minted one while we waited for the lock.
+            token = self.cognito.access_token
+            if self._needs_token(token):
+                token = await asyncio.to_thread(self._blocking_get_token)
+        return token
+
+    def invalidate_access_token(self, token: str) -> None:
+        """Marks a token the service rejected, so the next call mints another.
+
+        Only ``token`` is marked, and only while it is still the current token.
+        A late rejection of a token already replaced must not overwrite the
+        mark on the one that replaced it, which may itself have been rejected.
+
+        :param token: The access token the service rejected.
+        :type token: str
+        :meta private:
+        """
+        if self.cognito.access_token == token:
+            self._rejected_token = token
+
+    def _loop_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._async_lock is None or self._async_lock[0] is not loop:
+            self._async_lock = (loop, asyncio.Lock())
+        return self._async_lock[1]
+
+    def _needs_token(self, token: str | None) -> bool:
+        if not token or token == self._rejected_token:
+            return True
+        return datetime.now(UTC) + _EXPIRY_SKEW >= _token_expires_at(token)
+
+    @_translate_auth_errors
+    def _blocking_get_token(self) -> str:
+        """Authenticates or renews. Must be called from a worker thread.
+
+        Holds the lock the synchronous path renews under, so that one
+        :class:`Auth` used from both a thread and an event loop never renews the
+        same Cognito tokens twice at once. The asyncio lock in
+        :meth:`async_access_token` only orders tasks against each other.
+        """
+        with self.auth._lock:
+            # The synchronous path may have renewed while this waited.
+            token = self.cognito.access_token
+            if not self._needs_token(token):
+                return token
+            if token:
+                try:
+                    self.cognito.renew_access_token()
+                    return self.cognito.access_token
+                except ClientError as ex:
+                    # Only a rejected refresh token calls for signing in again.
+                    # Throttling or a service fault would only be made worse by
+                    # the two extra round trips, so those are raised.
+                    code = ex.response.get("Error", {}).get("Code")
+                    if code != "NotAuthorizedException":
+                        raise
+            self.cognito.authenticate(password=self._password)
+            return self.cognito.access_token
 
     @property
     def user_id(self) -> str:
