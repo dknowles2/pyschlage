@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from http import HTTPStatus
+from typing import Any, NamedTuple, Protocol
 
 import aiohttp
 
@@ -14,8 +15,19 @@ _DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=60)
 
 
 def _stringify(params: dict[str, Any]) -> dict[str, str]:
-    """Coerces query parameter values to the strings aiohttp requires."""
-    return {k: str(v) for k, v in params.items()}
+    """Coerces query parameter values to the strings aiohttp requires.
+
+    A ``None`` value is left out, as requests does, rather than sent as the
+    string ``"None"``.
+    """
+    return {k: str(v) for k, v in params.items() if v is not None}
+
+
+class _Response(NamedTuple):
+    ok: bool
+    status: int
+    reason: str
+    body: Any
 
 
 class Transport(Protocol):
@@ -31,7 +43,8 @@ class Transport(Protocol):
         :param request: The request to issue.
         :type request: pyschlage.request.Request
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
-        :raise pyschlage.exceptions.UnknownError: On other errors.
+        :raise pyschlage.exceptions.UnknownError: When the service answers with
+            any other error.
         """
         ...  # pragma: no cover
 
@@ -44,6 +57,7 @@ class AiohttpTransport:
         auth: Auth,
         session: aiohttp.ClientSession,
         base_url: str = BASE_URL,
+        timeout: aiohttp.ClientTimeout | None = _DEFAULT_TIMEOUT,
     ) -> None:
         """Initializes an AiohttpTransport.
 
@@ -53,32 +67,66 @@ class AiohttpTransport:
         :type session: aiohttp.ClientSession
         :param base_url: The API root to issue requests against.
         :type base_url: str
+        :param timeout: The timeout for each request. ``None`` uses the
+            session's own.
+        :type timeout: aiohttp.ClientTimeout or None
         """
         self._auth = auth
         self._session = session
-        self._base_url = base_url
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
 
     async def send(self, request: Request) -> Any:
         """Issues a request against the Schlage WiFi cloud service.
 
+        A request the service rejects with ``401`` is retried once with a newly
+        minted token, since the cached one can be revoked, or judged expired by
+        a clock that disagrees with this one, before it expires here.
+
+        Failures below the service propagate unwrapped, as requests' own do on
+        the synchronous API: :class:`aiohttp.ClientError` and
+        :class:`TimeoutError` for the connection, and :class:`ValueError` for a
+        success whose body is not JSON.
+
         :param request: The request to issue.
         :type request: pyschlage.request.Request
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
-        :raise pyschlage.exceptions.UnknownError: On other errors.
+        :raise pyschlage.exceptions.UnknownError: When the service answers with
+            any other error.
         """
         token = await self._auth.async_access_token()
+        resp = await self._request(request, token)
+        if resp.status == HTTPStatus.UNAUTHORIZED:
+            self._auth.invalidate_access_token(token)
+            token = await self._auth.async_access_token()
+            resp = await self._request(request, token)
+        if resp.ok:
+            return resp.body
+        message = resp.reason
+        if isinstance(resp.body, dict):
+            message = resp.body.get("message") or message
+        if resp.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            raise NotAuthorizedError(message)
+        # The status is carried so that callers can branch on it, as the
+        # synchronous transport's errors allow: saving a notification
+        # treats 404 and 409 as reasons to try another way.
+        raise UnknownError(message, status_code=resp.status)
+
+    async def _request(self, request: Request, token: str) -> _Response:
         headers = {
             "Authorization": f"Bearer {token}",
             "X-Api-Key": API_KEY,
         }
-        url = f"{self._base_url}/{request.path.lstrip('/')}"
+        kwargs: dict[str, Any] = {}
+        if self._timeout is not None:
+            kwargs["timeout"] = self._timeout
         async with self._session.request(
             request.method,
-            url,
+            f"{self._base_url}/{request.path.lstrip('/')}",
             params=_stringify(request.params) if request.params else None,
             json=request.json,
             headers=headers,
-            timeout=_DEFAULT_TIMEOUT,
+            **kwargs,
         ) as resp:
             # The service is inconsistent about Content-Type, so decode
             # leniently rather than trusting the header.
@@ -92,14 +140,4 @@ class AiohttpTransport:
                 if resp.ok:
                     raise
                 body = None
-            if resp.ok:
-                return body
-            message = resp.reason or ""
-            if isinstance(body, dict):
-                message = body.get("message", message)
-            if resp.status in (401, 403):
-                raise NotAuthorizedError(message)
-            # The status is carried so that callers can branch on it, as the
-            # synchronous transport's errors allow: saving a notification
-            # treats 404 and 409 as reasons to try another way.
-            raise UnknownError(message, status_code=resp.status)
+            return _Response(resp.ok, resp.status, resp.reason or "", body)
