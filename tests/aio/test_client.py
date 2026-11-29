@@ -5,6 +5,7 @@ import threading
 from typing import Any
 from unittest import mock
 
+import aiohttp
 import pytest
 
 from pyschlage import request
@@ -162,6 +163,38 @@ class TestConstruction:
         async with Schlage(transport, USER_ID, _owned_session=session) as schlage:
             assert schlage.user_id == USER_ID
         session.close.assert_awaited_once()
+
+    @pytest.mark.parametrize("timeout", [None, aiohttp.ClientTimeout(total=5)])
+    async def test_connect_passes_its_timeout_to_the_transport(
+        self, transport: FakeTransport, timeout: aiohttp.ClientTimeout | None
+    ) -> None:
+        transport.returns({"identityId": USER_ID})
+        with (
+            mock.patch("pyschlage.aio.client.Auth"),
+            mock.patch(
+                "pyschlage.aio.client.AiohttpTransport", return_value=transport
+            ) as transport_cls,
+        ):
+            async with connect(
+                "user", "pass", session=mock.AsyncMock(), timeout=timeout
+            ):
+                pass
+        assert transport_cls.call_args.kwargs["timeout"] is timeout
+
+    async def test_authenticate_keeps_the_default_timeout(
+        self, transport: FakeTransport
+    ) -> None:
+        transport.returns({"identityId": USER_ID})
+        with (
+            mock.patch("pyschlage.aio.client.Auth"),
+            mock.patch(
+                "pyschlage.aio.client.AiohttpTransport", return_value=transport
+            ) as transport_cls,
+        ):
+            await Schlage.authenticate("user", "pass", session=mock.AsyncMock())
+        assert transport_cls.call_args.kwargs["timeout"] == aiohttp.ClientTimeout(
+            total=60
+        )
 
     async def test_connect(self, transport: FakeTransport) -> None:
         transport.returns({"identityId": USER_ID})

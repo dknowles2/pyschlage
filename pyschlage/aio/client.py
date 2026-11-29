@@ -30,7 +30,7 @@ from ..user import User
 from .code import AccessCode, NewAccessCode
 from .lock import Lock
 from .notification import Notification
-from .transport import AiohttpTransport, Transport
+from .transport import _DEFAULT_TIMEOUT, AiohttpTransport, Transport
 
 
 def _device_id(lock: Lock | str) -> str:
@@ -74,6 +74,7 @@ class Schlage:
         password: str,
         *,
         session: aiohttp.ClientSession | None = None,
+        timeout: aiohttp.ClientTimeout | None = _DEFAULT_TIMEOUT,
     ) -> Schlage:
         """Authenticates and returns a ready-to-use API object.
 
@@ -84,6 +85,9 @@ class Schlage:
         :param session: An existing aiohttp session to issue requests on. If
             omitted, one is created and closed by :meth:`close`.
         :type session: aiohttp.ClientSession or None
+        :param timeout: The timeout for each request. ``None`` uses the
+            session's own.
+        :type timeout: aiohttp.ClientTimeout or None
         :rtype: pyschlage.aio.Schlage
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
@@ -95,7 +99,7 @@ class Schlage:
             # Building the Cognito client loads botocore's service data from
             # disk, which must not block the event loop.
             auth = await asyncio.to_thread(Auth, username, password)
-            transport = AiohttpTransport(auth, session)
+            transport = AiohttpTransport(auth, session, timeout=timeout)
             user_id = await cls._fetch_user_id(transport)
         except BaseException:
             if owned_session is not None:
@@ -500,6 +504,7 @@ async def connect(
     password: str,
     *,
     session: aiohttp.ClientSession | None = None,
+    timeout: aiohttp.ClientTimeout | None = _DEFAULT_TIMEOUT,
 ) -> AsyncIterator[Schlage]:
     """Authenticates and yields a :class:`Schlage` client, closing it on exit.
 
@@ -515,10 +520,15 @@ async def connect(
     :param session: An existing aiohttp session to issue requests on. If
         omitted, one is created and closed on exit.
     :type session: aiohttp.ClientSession or None
+    :param timeout: The timeout for each request. ``None`` uses the session's
+        own.
+    :type timeout: aiohttp.ClientTimeout or None
     :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
     :raise pyschlage.exceptions.UnknownError: On other errors.
     """
-    client = await Schlage.authenticate(username, password, session=session)
+    client = await Schlage.authenticate(
+        username, password, session=session, timeout=timeout
+    )
     try:
         yield client
     finally:

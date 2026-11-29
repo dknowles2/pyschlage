@@ -85,8 +85,10 @@ class AiohttpTransport:
 
         Failures below the service propagate unwrapped, as requests' own do on
         the synchronous API: :class:`aiohttp.ClientError` and
-        :class:`TimeoutError` for the connection, and :class:`ValueError` for a
-        success whose body is not JSON.
+        :class:`TimeoutError` for the connection, :class:`ValueError` for a
+        success whose body is not JSON, and
+        :class:`botocore.exceptions.BotoCoreError` when minting a token cannot
+        reach Cognito.
 
         :param request: The request to issue.
         :type request: pyschlage.request.Request
