@@ -146,7 +146,11 @@ class Auth:
         self._password = password
         self._user_id: str | None = None
         self._user_id_lock = threading.Lock()
-        self._mu = asyncio.Lock()
+        # Created on first use, per event loop. An asyncio.Lock binds to the
+        # loop that first contends on it, so one made here would break an Auth
+        # reused across asyncio.run() calls.
+        self._async_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+        self._rejected_token: str | None = None
 
     @_translate_auth_errors
     def authenticate(self):
@@ -170,23 +174,44 @@ class Auth:
         :raise pyschlage.exceptions.UnknownError: On other errors.
         :meta private:
         """
-        if not self._needs_token():
-            return self.cognito.access_token
-
-        async with self._mu:
-            # Another task may have minted one while we waited for the lock.
-            if self._needs_token():
-                await asyncio.to_thread(self._blocking_get_token)
-        return self.cognito.access_token
-
-    def _needs_token(self) -> bool:
+        # Read once, so the token checked is the token returned even if a
+        # thread on the synchronous path renews in between.
         token = self.cognito.access_token
-        if not token:
+        if not self._needs_token(token):
+            return token
+
+        async with self._loop_lock():
+            # Another task may have minted one while we waited for the lock.
+            token = self.cognito.access_token
+            if self._needs_token(token):
+                token = await asyncio.to_thread(self._blocking_get_token)
+        return token
+
+    def invalidate_access_token(self, token: str) -> None:
+        """Marks a token the service rejected, so the next call mints another.
+
+        Only ``token`` is marked. A token minted since it was handed out, by
+        another task or thread, is left alone.
+
+        :param token: The access token the service rejected.
+        :type token: str
+        :meta private:
+        """
+        self._rejected_token = token
+
+    def _loop_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._async_lock is None or self._async_lock[0] is not loop:
+            self._async_lock = (loop, asyncio.Lock())
+        return self._async_lock[1]
+
+    def _needs_token(self, token: str | None) -> bool:
+        if not token or token == self._rejected_token:
             return True
         return datetime.now(UTC) + _EXPIRY_SKEW >= _token_expires_at(token)
 
     @_translate_auth_errors
-    def _blocking_get_token(self) -> None:
+    def _blocking_get_token(self) -> str:
         """Authenticates or renews. Must be called from a worker thread.
 
         Holds the lock the synchronous path renews under, so that one
@@ -196,17 +221,22 @@ class Auth:
         """
         with self.auth._lock:
             # The synchronous path may have renewed while this waited.
-            if not self._needs_token():
-                return
-            if self.cognito.access_token:
+            token = self.cognito.access_token
+            if not self._needs_token(token):
+                return token
+            if token:
                 try:
                     self.cognito.renew_access_token()
-                    return
-                except ClientError:
-                    # The refresh token has expired or been revoked. Fall
-                    # through to a full re-authentication.
-                    pass
+                    return self.cognito.access_token
+                except ClientError as ex:
+                    # Only a rejected refresh token calls for signing in again.
+                    # Throttling or a service fault would only be made worse by
+                    # the two extra round trips, so those are raised.
+                    code = ex.response.get("Error", {}).get("Code")
+                    if code != "NotAuthorizedException":
+                        raise
             self.cognito.authenticate(password=self._password)
+            return self.cognito.access_token
 
     @property
     def user_id(self) -> str:

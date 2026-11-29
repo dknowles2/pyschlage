@@ -2,6 +2,7 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import datetime
+import itertools
 import json
 import threading
 import time
@@ -388,10 +389,17 @@ def test_user_id_thread_safe(mock_cognito, mock_srp_auth, mock_request):
     mock_request.assert_called_once()
 
 
+_TOKEN_IDS = itertools.count()
+
+
 def make_token(expires_in: datetime.timedelta) -> str:
-    """Builds a JWT-shaped token with the given expiry."""
+    """Builds a JWT-shaped token with the given expiry.
+
+    Each is distinct, as Cognito's are, even when minted in the same second.
+    """
     exp = int((datetime.datetime.now(datetime.UTC) + expires_in).timestamp())
-    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode())
+    claims = {"exp": exp, "jti": next(_TOKEN_IDS)}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode())
     return f"header.{payload.rstrip(b'=').decode()}.signature"
 
 
@@ -517,6 +525,38 @@ class TestAsyncAccessToken:
         with pytest.raises(NotAuthorizedError):
             await async_auth.async_access_token()
 
+    async def test_raises_other_renewal_errors(
+        self, async_auth: _auth.Auth, cognito: FakeCognito
+    ) -> None:
+        # Signing in again would only add to throttling or a service fault.
+        cognito.access_token = make_token(datetime.timedelta(seconds=-1))
+        cognito.renew_error = client_error("TooManyRequestsException")
+        with pytest.raises(UnknownError):
+            await async_auth.async_access_token()
+        assert cognito.authenticate_calls == 0
+
+    async def test_renews_an_invalidated_token(
+        self, async_auth: _auth.Auth, cognito: FakeCognito
+    ) -> None:
+        rejected = await async_auth.async_access_token()
+        async_auth.invalidate_access_token(rejected)
+        token = await async_auth.async_access_token()
+        assert token != rejected
+        assert cognito.renew_calls == 1
+        assert cognito.authenticate_calls == 1
+
+    async def test_invalidating_a_stale_token_keeps_the_current_one(
+        self, async_auth: _auth.Auth, cognito: FakeCognito
+    ) -> None:
+        # A token another task already replaced is rejected late. The token
+        # that replaced it is still good.
+        stale = await async_auth.async_access_token()
+        cognito.renew_access_token()
+        current = cognito.access_token
+        async_auth.invalidate_access_token(stale)
+        assert await async_auth.async_access_token() == current
+        assert cognito.renew_calls == 1
+
     async def test_waits_for_a_renewal_on_the_sync_path(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
@@ -535,3 +575,27 @@ class TestAsyncAccessToken:
         assert await task == cognito.access_token
         assert cognito.renew_calls == 1
         assert cognito.authenticate_calls == 0
+
+
+def test_async_access_token_across_event_loops(
+    async_auth: _auth.Auth, cognito: FakeCognito
+) -> None:
+    # Contention binds an asyncio.Lock to its loop. An Auth that outlives one
+    # asyncio.run() has to keep working in the next.
+    async def contend() -> None:
+        cognito.access_token = None
+        # Holding the renewal lock keeps the first task inside the asyncio lock
+        # long enough for the second to wait on it.
+        async_auth.auth._lock.acquire()
+        try:
+            tasks = [
+                asyncio.create_task(async_auth.async_access_token()) for _ in range(2)
+            ]
+            await asyncio.sleep(0.05)
+        finally:
+            async_auth.auth._lock.release()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(contend())
+    asyncio.run(contend())
+    assert cognito.authenticate_calls == 2
