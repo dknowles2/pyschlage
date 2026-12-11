@@ -641,19 +641,27 @@ class Lock(Device):
         if not self._auth:
             raise NotAuthenticatedError
         if self._is_wifi_lock():
-            self._put_attributes({"lockState": lock_state})
+            self._toggle_wifi(lock_state)
         else:
-            resp = send(
-                self._auth,
-                request.change_lock_state(
-                    self.device_id,
-                    cat=self._cat,
-                    user_id=self._auth.user_id,
-                    lock_state=lock_state,
-                ),
-            )
-            for name, value in lock_state_change_fields(resp.json()).items():
-                setattr(self, name, value)
+            self._toggle_bridge(lock_state)
+
+    def _toggle_wifi(self, lock_state: int):
+        self._put_attributes({"lockState": lock_state})
+
+    def _toggle_bridge(self, lock_state: int):
+        if not self._auth:
+            raise NotAuthenticatedError  # pragma: no cover
+        resp = send(
+            self._auth,
+            request.change_lock_state(
+                self.device_id,
+                cat=self._cat,
+                user_id=self._auth.user_id,
+                lock_state=lock_state,
+            ),
+        )
+        for name, value in lock_state_change_fields(resp.json()).items():
+            setattr(self, name, value)
 
     def lock(self):
         """Locks the device.

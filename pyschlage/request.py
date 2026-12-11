@@ -57,6 +57,17 @@ class Request(NamedTuple):
         return kwargs
 
 
+def get_devices() -> Request:
+    """Returns a request that fetches every device in the account.
+
+    Unlike :func:`get_locks`, this includes bridges and devices of unknown
+    types.
+
+    :meta private:
+    """
+    return Request("get", "devices")
+
+
 def get_locks() -> Request:
     """Returns a request that fetches all locks in the account.
 
