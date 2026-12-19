@@ -983,38 +983,44 @@ runs both through the app's `stringToBytes`, which is
 
 ```
 connection_request_byte
-CBOR: 0, 1, 0, 2, 0, 20, 2      (seven top-level items, not an array)
-client_random                   (12 random bytes)
+00 01           oldest protocol version, big-endian
+00 02           newest protocol version
+00 14           largest packet accepted, 20 bytes
+02              security mode, 2 = token
+client_random   (12 random bytes)
 ```
+
+The app builds the seven bytes after the header as seven CBOR integers,
+which encode to the same bytes. An earlier version of this document read
+them as seven separate items. The layout above is from
+[`schlage-uweave`](https://github.com/huguesb/schlage-uweave), which follows
+Google's `libuweave` and was tested on an Arrive (`be459wb`).
 
 The app has a second, unsecured variant of this record
-(`setupUnsecureConnectionRequest`), and comparing the two is the only
-evidence for what the seven items mean:
+(`setupUnsecureConnectionRequest`), used for commissioning. It offers
+version 1 only, sends security mode `0` and carries no nonce:
 
 ```
-secure     0, 1, 0, 2, 0, 20, 2   + 12 random bytes
-unsecure   0, 1, 0, 1, 0, 20, 0   + nothing
+secure     00 01  00 02  00 14  02   + 12 random bytes
+unsecure   00 01  00 01  00 14  00   + nothing
 ```
 
-Only items 4 and 7 differ, and the lock's reply opens with `0, 2, 0, 20,
-<flag>` — items 3 to 6 echoed back with the seventh replaced. So, inferred
-rather than established: item 4 selects the handshake (`2` secured, `1`
-not), items 5 and 6 name the extension in play (`20` is `0x14`, the same
-caveat the SAT is extended with and the same prefix the handshake tags are
-computed over), and item 7 is the random-value scheme — `2` when a 12-byte
-nonce follows, `0` when none does. That last slot is the one the lock
-answers in, which is what `checkNZRV`, "check non-zero random value",
-is named for.
+The lock replies with the version it chose and its packet size, in the same
+encoding. What follows depends on that version:
 
-Nothing here asks a lock for a challenge. Item 7 is the client stating
-what it sent, and the flag is the lock's reply in the same position, so
-varying these is not a way to provoke the fresh-CAT path — and item 4 set
-to `1` selects the unsecured commissioning handshake, which is not
-something to aim at a commissioned lock.
+```
+version 2   00 02  00 14  <flag>  server_random
+version 1   00 01  00 14          server_random
+```
 
-The lock replies with at least 5 bytes of header followed by
-`server_random`; `response[4]` is a non-zero-random-value flag and
-`response[5:]` is `server_random`.
+So a client has to read the version before it can find the nonce. A BE489WB
+and a BE499WB2 both chose version 2 when offered 1 to 2. `schlage-uweave`
+offers only version 1, and a BE459 accepts it. What a BE459 or a BE479
+chooses when offered both is untested.
+
+The flag is what the app's `checkNZRV` tests, as `response[4]`. Nothing in
+the request asks a lock for a challenge: the flag is the lock's own state.
+The unsecured mode is not something to aim at a commissioned lock.
 
 **2. `EXTEND_SAT`** — mint a session token from the SAT macaroon:
 
@@ -1149,6 +1155,10 @@ The salt is hardcoded in the app
 CBOR map {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: <cat_bytes>}}
 ```
 
+Param 0 is the authorization mode: `2` for a token the cloud issued. For
+tokens a lock issued itself when paired locally, `schlage-uweave` sends mode
+`1` and leaves out param 1.
+
 After this the session is usable and operation-specific RPCs follow.
 
 ### Record encryption
@@ -1190,7 +1200,7 @@ The record is a CBOR map with integer keys:
 | Key | Meaning |
 | --- | --- |
 | 1 | API id |
-| 2 | Method id within that API |
+| 2 | Request id, called the method below |
 | 3 | Error map, present only on failures |
 | 4 | *(inside the error map)* error code |
 | 16 | Params |
@@ -1199,12 +1209,17 @@ The record is a CBOR map with integer keys:
 API ids observed: `5` (authorization / CAT), `6` (lock-state read),
 `8` (traits).
 
-**Key 2 is a method selector, not a request counter.** Every call site
-hardcodes it; nothing in the app increments it, and no reply is matched
-against it. Sending an incrementing id instead is wrong.
+**Key 2 is probably a request id that the lock only echoes.** `libuweave`
+names it `PRIVET_RPC_KEY_REQUEST_ID`, and `schlage-uweave` and its Python
+port both see it returned in the reply. The app hardcodes a constant for
+each operation rather than counting up, which is why this document calls it
+a method. If the lock does ignore it, the API, trait and attribute alone
+decide what a call does. That would explain trait 4, where a "get" added an
+access code. It is an inference, so send the constants the app sends, and
+never count on a "read" method to make a call safe.
 
-Method ids are scoped to their API, so the same number means different
-things under different API ids.
+The app's constants are scoped to their API, so the same number appears
+under different API ids for unrelated calls.
 
 | API | Method | Call | Params |
 | --- | --- | --- | --- |
