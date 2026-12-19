@@ -225,7 +225,7 @@ async def cloud(user: str, password: str) -> Any:
 def describe_lock(lock: Lock) -> str:
     return (
         f"{lock.device_id}  {lock.device_type:12}  {lock.name!r}  "
-        f"model={lock.model_name!r}  mac={lock.mac_address}  "
+        f"model={lock.model_name!r}  "
         f"device_uid={lock.device_uid}  "
         f"sat={len(lock._sat)} chars  cat={len(lock._cat)} chars"
     )
@@ -1181,7 +1181,9 @@ async def main() -> int:
         with attempt(report, "parse the SAT macaroon") as detail:
             macaroon = crypto.Macaroon.decode(sat_bytes)
             log(f"  caveats: {macaroon.caveats}")
-            log(f"  tag: {macaroon.tag.hex()} ({len(macaroon.tag)} bytes)")
+            # The tag is the secret every session key derives from, and this
+            # output gets pasted into bug reports, so it is never printed.
+            log(f"  tag: {len(macaroon.tag)} bytes, not shown")
 
             # The decisive check, and the one that needs no radio: the SAT is
             # one CBOR byte string whose contents are the macaroon, so
@@ -1193,8 +1195,11 @@ async def main() -> int:
             matches = reencoded == inner
             log(f"  re-encodes to the service's own bytes: {matches}")
             if not matches:
-                hexdump("service sent", inner if isinstance(inner, bytes) else b"")
-                hexdump("we re-encoded", reencoded)
+                log("  the tag is zeroed out in both dumps")
+                blank = bytes(len(macaroon.tag))
+                sent = inner if isinstance(inner, bytes) else b""
+                hexdump("service sent", sent.replace(macaroon.tag, blank))
+                hexdump("we re-encoded", reencoded.replace(macaroon.tag, blank))
                 raise RuntimeError(
                     "the macaroon does not re-encode to what the service sent, "
                     "so the encoding is wrong"
