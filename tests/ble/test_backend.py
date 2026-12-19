@@ -1,9 +1,10 @@
 """Tests for the Bluetooth LE transport and backend."""
 
 from dataclasses import replace
-from typing import Any, Self
+from typing import Any, Self, cast
 from unittest import mock
 
+from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 import cbor2
@@ -531,3 +532,20 @@ class TestConnect:
             ):
                 pass  # pragma: no cover
         assert radio.unnotified == [backend.RX_DATA]
+
+    async def test_uses_a_connected_client_and_leaves_it_connected(self) -> None:
+        # Home Assistant connects through bleak-retry-connector, so it has a
+        # client rather than a device to hand over.
+        radio = FakeRadio()
+        async with radio:
+            async with backend.connect(
+                cast(BleakClient, radio),
+                sat=sat(),
+                cat=CAT,
+                user_id=USER_ID,
+                auth_mode=uweave.AuthMode.PAIRING,
+                timeout=1.0,
+            ):
+                assert cbor2.loads(radio.lock.plaintexts[0])[16][0] == 1
+            assert radio.unnotified == [backend.RX_DATA]
+            assert radio.entered

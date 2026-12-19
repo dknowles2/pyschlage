@@ -11,7 +11,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    nullcontext,
+    suppress,
+)
 from dataclasses import replace
 from enum import IntEnum
 from typing import Any
@@ -401,20 +406,23 @@ async def find_lock(lock: Lock, *, timeout: float = 10.0) -> BLEDevice | None:
 
 @asynccontextmanager
 async def connect(
-    device: BLEDevice | str,
+    device: BLEDevice | BleakClient | str,
     *,
     sat: str | bytes,
     cat: str | bytes,
     user_id: str,
     mint_cat: CatMinter | None = None,
+    auth_mode: uweave.AuthMode = uweave.AuthMode.TOKEN,
     timeout: float = _READ_TIMEOUT,
 ) -> AsyncIterator[BleBackend]:
     """Connects to a lock, opens a session and yields a backend for it.
 
-    The session is torn down and the radio link dropped on exit.
+    The session is torn down on exit, and the radio link dropped if this
+    opened it. A client passed in must already be connected, and is left
+    connected for its owner to close.
 
-    :param device: The lock, or its address.
-    :type device: bleak.backends.device.BLEDevice or str
+    :param device: The lock, its address, or a connected client for it.
+    :type device: bleak.backends.device.BLEDevice or bleak.BleakClient or str
     :param sat: The lock's SAT macaroon, as the hex the cloud service reports
         or as the bytes it decodes to.
     :type sat: str or bytes
@@ -425,17 +433,24 @@ async def connect(
     :param mint_cat: Mints a fresh Cloud Access Token, for the case where the
         lock asks for one.
     :type mint_cat: collections.abc.Callable or None
+    :param auth_mode: Where the tokens came from.
+    :type auth_mode: pyschlage.ble.AuthMode
     :param timeout: Seconds to wait for each record.
     :type timeout: float
     :raise pyschlage.exceptions.BleSessionError: When the handshake fails.
     :raise pyschlage.exceptions.UWeaveError: When the lock rejects the session.
     """
-    async with BleakClient(device) as client:
+    connection: AbstractAsyncContextManager[BleakClient] = (
+        BleakClient(device)
+        if isinstance(device, (BLEDevice, str))
+        else nullcontext(device)
+    )
+    async with connection as client:
         channel = GattChannel(client, timeout=timeout)
         await channel.start()
         try:
             session = Session(channel, mint_cat)
-            await session.open(sat, cat)
+            await session.open(sat, cat, auth_mode=auth_mode)
             yield BleBackend(session, user_id)
         finally:
             # A lock that rejects the session drops the link, and unsubscribing

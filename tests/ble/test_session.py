@@ -1,5 +1,6 @@
 """Tests for the uWeave session handshake."""
 
+import struct
 from typing import Any
 
 import cbor2
@@ -28,7 +29,10 @@ class FakeLock:
     direction, so the app's own cipher is exercised rather than mirrored.
     """
 
-    def __init__(self, *, random_flag: int = 0, bad_handshake: bool = False) -> None:
+    def __init__(
+        self, *, random_flag: int = 0, bad_handshake: bool = False, version: int = 2
+    ) -> None:
+        self.version = version
         self.random_flag = random_flag
         self.bad_handshake = bad_handshake
         self.connection_requests: list[bytes] = []
@@ -54,7 +58,13 @@ class FakeLock:
     async def write_connection_request(self, body: bytes) -> None:
         self.connection_requests.append(body)
         self._client_random = body[-crypto.RANDOM_LEN :]
-        self._replies.append(bytes(4) + bytes([self.random_flag]) + SERVER_RANDOM)
+        self._replies.append(self._confirmation())
+
+    def _confirmation(self) -> bytes:
+        header = struct.pack(">HH", self.version, 20)
+        if self.version == 1:
+            return header + SERVER_RANDOM
+        return header + bytes([self.random_flag]) + SERVER_RANDOM
 
     def replies_with_envelope(self, *envelopes: Any) -> None:
         """Queues whole envelopes, for a reply that is not a trait reply."""
@@ -113,7 +123,8 @@ async def opened(lock: FakeLock) -> session.Session:
 
 
 class TestConnectionRequest:
-    def test_preamble_is_seven_cbor_items(self) -> None:
+    def test_preamble(self) -> None:
+        # Versions 1 to 2, 20-byte packets, token security.
         assert session._CONNECTION_REQUEST_PREAMBLE == bytes(
             [0x00, 0x01, 0x00, 0x02, 0x00, 0x14, 0x02]
         )
@@ -134,13 +145,30 @@ class TestConnectionRequest:
 
 class TestParseConnectionResponse:
     def test_splits_the_flag_and_the_nonce(self) -> None:
-        response = bytes([9, 9, 9, 9, 7]) + SERVER_RANDOM
+        response = bytes([0, 2, 0, 20, 7]) + SERVER_RANDOM
         assert session.parse_connection_response(response) == (7, SERVER_RANDOM)
 
-    @pytest.mark.parametrize("length", [0, 4, 5])
-    def test_rejects_a_short_response(self, length: int) -> None:
+    def test_version_1_has_no_flag(self) -> None:
+        response = bytes([0, 1, 0, 20]) + SERVER_RANDOM
+        assert session.parse_connection_response(response) == (0, SERVER_RANDOM)
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            b"",
+            bytes([0, 2, 0]),
+            bytes([0, 1, 0, 20]),
+            bytes([0, 2, 0, 20]),
+            bytes([0, 2, 0, 20, 0]),
+        ],
+    )
+    def test_rejects_a_short_response(self, response: bytes) -> None:
         with pytest.raises(BleSessionError, match="too short"):
-            session.parse_connection_response(bytes(length))
+            session.parse_connection_response(response)
+
+    def test_rejects_an_unknown_version(self) -> None:
+        with pytest.raises(BleSessionError, match="unknown protocol version 3"):
+            session.parse_connection_response(bytes([0, 3, 0, 20, 0]) + SERVER_RANDOM)
 
 
 class TestOpen:
@@ -153,6 +181,18 @@ class TestOpen:
             2: uweave.METHOD_AUTHORIZE,
             16: {0: 2, 1: 0, 2: CAT},
         }
+
+    async def test_opens_under_version_1(self) -> None:
+        # The nonce starts where version 2 puts its flag. Reading it as version
+        # 2 would lose a byte of it and ask for a freshly minted CAT.
+        lock = FakeLock(version=1)
+        sess = await opened(lock)
+        assert sess.is_open
+
+    async def test_authorizes_with_pairing_tokens(self) -> None:
+        lock = FakeLock()
+        await session.Session(lock).open(sat(), CAT, auth_mode=uweave.AuthMode.PAIRING)
+        assert cbor2.loads(lock.plaintexts[0])[16] == {0: 1, 2: CAT}
 
     async def test_accepts_hex_tokens(self) -> None:
         # The cloud service reports both tokens as hex.
@@ -218,7 +258,7 @@ class TestCall:
             await session.Session(FakeLock()).call(b"")
 
     async def test_method_ids_are_fixed_per_operation(self) -> None:
-        # Key 2 is the method, so it does not advance from call to call.
+        # The app sends a constant per operation here, not a counter.
         lock = FakeLock()
         sess = await opened(lock)
         await sess.set_locked(True, USER_ID)

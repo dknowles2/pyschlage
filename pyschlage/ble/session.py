@@ -11,8 +11,9 @@ Four steps bring a session up, after which every record is encrypted:
 4. The app authorizes the session with a Cloud Access Token, as the first
    encrypted record.
 
-The step 1 body is the seven CBOR items and the nonce. The byte the app calls
-its connection request byte is the framing header, which
+The step 1 body is a version range, a packet size, a security mode and the
+nonce. The byte the app calls its connection request byte is the framing
+header, which
 :meth:`pyschlage.ble.framing.Packetizer.connection_request` supplies, so
 nothing prepends a second one.
 """
@@ -22,12 +23,11 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from hmac import compare_digest
 import secrets
+import struct
 from typing import Any, Protocol
 
-import cbor2
-
 from ..exceptions import BleSessionError
-from . import crypto, uweave
+from . import crypto, framing, uweave
 
 CatMinter = Callable[[str], Awaitable[str | bytes]]
 """Mints a fresh Cloud Access Token, given the hex value the lock asked about.
@@ -37,41 +37,32 @@ CatMinter = Callable[[str], Awaitable[str | bytes]]
 hex. Returning that string is enough; bytes are accepted too.
 """
 
-# The seven top-level CBOR items the app writes ahead of its nonce. They are
-# concatenated, not wrapped in an array.
+# What the app writes ahead of its nonce: the oldest and newest protocol
+# versions it speaks and the largest packet it accepts, as big-endian 16-bit
+# integers, then a byte naming the security mode. Commissioning sends the same
+# record with a newest version of 1, the unsecured mode, and no nonce.
 #
-# What they mean is inferred rather than established. The app has a second,
-# unsecured variant of the same record, used for commissioning, which sends
-# (0, 1, 0, 1, 0, 20, 0) and no nonce; only items 4 and 7 differ. The lock's
-# reply is items 3 through 6 echoed back with the seventh replaced. That makes
-# item 4 the handshake kind, 2 secured and 1 not; items 5 and 6 the extension
-# in play, 20 being the same caveat the SAT is extended with and the same
-# prefix the handshake tags are hashed over; and item 7 the random-value
-# scheme, 2 when a 12-byte nonce follows and 0 when none does.
-#
-# Do not vary these to see what a lock does. Item 7 is the client stating what
-# it sent, not a request for anything, so there is no field here that can ask
-# a lock for a challenge. And item 4 set to 1 selects the unsecured
-# commissioning handshake, which is the one variation with a plausible bad
-# outcome at a lock that is already commissioned.
-_CONNECTION_REQUEST_ITEMS = (0, 1, 0, 2, 0, 20, 2)
+# The bytes are the ones the app sends. Their meaning comes from schlage-uweave
+# (https://github.com/huguesb/schlage-uweave), which follows libuweave.
+_VERSION_1 = 1
+_VERSION_2 = 2
+_SECURITY_MODE_TOKEN = 2
 
-_CONNECTION_REQUEST_PREAMBLE = b"".join(
-    cbor2.dumps(item) for item in _CONNECTION_REQUEST_ITEMS
+_CONNECTION_REQUEST_PREAMBLE = struct.pack(
+    ">HHHB", _VERSION_1, _VERSION_2, framing.PACKET_SIZE, _SECURITY_MODE_TOKEN
 )
 
-# The lock's reply opens with five bytes this does not interpret, then the
-# nonce. The last of the five sits in the same position as item 7 of the
-# request and is the lock's answer in it: non-zero means the app must mint a
-# fresh CAT bound to that value.
+# The lock's reply opens with the version it chose and its packet size. Under
+# version 2 a flag comes next, then the nonce; under version 1 the nonce
+# follows directly. Version 2 is what a BE489WB and a BE499WB2 chose. Version 1
+# is what schlage-uweave speaks to a BE459, and has not been seen from here.
 #
-# Nothing interprets the value further. The app tests it against zero and
-# copies it verbatim into the mint request, so what a particular non-zero
-# value would distinguish is unknown. Only zero has been seen, from a BE489WB
-# and a BE499WB2, and there is no way to provoke anything else: the byte is
-# the lock's own state, decided before the app has sent more than this record.
-_RESPONSE_HEADER_LEN = 5
-_RANDOM_FLAG = 4
+# A non-zero flag means the app must mint a fresh CAT bound to that value.
+# Nothing interprets it further: the app tests it against zero and copies it
+# verbatim into the mint request. Only zero has been seen, and there is no way
+# to provoke anything else, the byte being the lock's own state, decided
+# before the app has sent more than this record.
+_RESPONSE_HEADER = struct.Struct(">HH")
 
 
 class RecordChannel(Protocol):
@@ -112,16 +103,27 @@ def parse_connection_response(response: bytes) -> tuple[int, bytes]:
     :param response: The reply.
     :type response: bytes
     :return: The flag saying whether a fresh CAT is needed, and the lock's
-        random nonce.
+        random nonce. The flag is 0 under protocol version 1, which has none.
     :rtype: tuple[int, bytes]
     :raise pyschlage.exceptions.BleSessionError: When the reply is too short to
-        hold a nonce.
+        hold a nonce, or names a protocol version this does not speak.
     """
-    if len(response) <= _RESPONSE_HEADER_LEN:
-        raise BleSessionError(
-            f"connection response is {len(response)} bytes, too short to hold a nonce"
-        )
-    return response[_RANDOM_FLAG], response[_RESPONSE_HEADER_LEN:]
+    too_short = BleSessionError(
+        f"connection response is {len(response)} bytes, too short to hold a nonce"
+    )
+    if len(response) < _RESPONSE_HEADER.size:
+        raise too_short
+    version, _packet_size = _RESPONSE_HEADER.unpack_from(response)
+    body = response[_RESPONSE_HEADER.size :]
+    if version == _VERSION_1:
+        flag, nonce = 0, body
+    elif version == _VERSION_2:
+        flag, nonce = (body[0] if body else 0), body[1:]
+    else:
+        raise BleSessionError(f"the lock chose unknown protocol version {version}")
+    if not nonce:
+        raise too_short
+    return flag, nonce
 
 
 class Session:
@@ -148,7 +150,13 @@ class Session:
         """Whether the session has been established."""
         return self._cipher is not None
 
-    async def open(self, sat: str | bytes, cat: str | bytes) -> None:
+    async def open(
+        self,
+        sat: str | bytes,
+        cat: str | bytes,
+        *,
+        auth_mode: uweave.AuthMode = uweave.AuthMode.TOKEN,
+    ) -> None:
         """Runs the handshake.
 
         :param sat: The lock's SAT macaroon, as the hex the cloud service
@@ -157,6 +165,8 @@ class Session:
         :param cat: The lock's Cloud Access Token, in the same form. Ignored
             when the lock asks for a freshly minted one.
         :type cat: str or bytes
+        :param auth_mode: Where the tokens came from.
+        :type auth_mode: pyschlage.ble.AuthMode
         :raise pyschlage.exceptions.BleSessionError: When the lock's reply does
             not verify, or when it asks for a CAT that cannot be minted.
         :raise pyschlage.exceptions.UWeaveError: When the lock rejects the
@@ -194,7 +204,7 @@ class Session:
             client_random, server_random, sat_tag
         )
         self._cipher = crypto.RecordCipher(session_key, session_id)
-        await self.call(uweave.authorize_cat(cat_bytes))
+        await self.call(uweave.authorize_cat(cat_bytes, auth_mode))
 
     async def call(self, record: bytes) -> Any:
         """Sends a record and returns the payload of the lock's reply.

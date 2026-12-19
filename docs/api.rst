@@ -234,6 +234,10 @@ lock's ``SAT`` and ``CAT`` tokens, which come from the cloud service as hex.
 
 .. autofunction:: pyschlage.ble.connect
 
+.. autoclass:: pyschlage.ble.AuthMode
+   :members:
+   :undoc-members:
+
 .. autofunction:: pyschlage.ble.find_lock
 
 .. autofunction:: pyschlage.ble.discover

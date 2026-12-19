@@ -87,6 +87,11 @@ class TestAuthorizeCat:
         record = uweave.authorize_cat(b"\xca\xfe")
         assert cbor2.loads(record) == {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: b"\xca\xfe"}}
 
+    def test_keeps_the_bytes_real_locks_accepted(self) -> None:
+        # Key order included, which comparing decoded maps would not notice.
+        record = uweave.authorize_cat(b"\xca\xfe")
+        assert record.hex() == "a30105020110a3000201000242cafe"
+
     def test_is_the_same_record_every_time(self) -> None:
         # Nothing varies per call: there is no counter in the envelope.
         first = uweave.authorize_cat(b"\xca\xfe")

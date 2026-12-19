@@ -60,8 +60,10 @@ from .backend import (
     matches,
 )
 from .session import Session
+from .uweave import AuthMode
 
 __all__ = (
+    "AuthMode",
     "BleBackend",
     "GattChannel",
     "Session",

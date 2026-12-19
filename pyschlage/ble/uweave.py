@@ -12,6 +12,7 @@ would be a guess.
 
 from __future__ import annotations
 
+from enum import IntEnum
 from typing import Any
 from uuid import UUID
 
@@ -24,10 +25,15 @@ API_ID = 1
 """Envelope key holding the id of the API being called."""
 
 METHOD_ID = 2
-"""Envelope key holding the method being called within the API.
+"""Envelope key holding what this package calls the method.
 
-This is a fixed constant per operation, not a counter: the app hardcodes it at
-each call site and nothing echoes or matches it.
+libuweave calls this key the request id, and a lock echoes it in its reply. So
+the lock probably does not act on it at all, and the trait and attribute decide
+what a call does. That is an inference, but it fits what was seen on
+:data:`TRAIT_ACCESS_CODE`, where a "get" added a code.
+
+The app hardcodes a constant per operation rather than counting up, and this
+sends the same constants.
 """
 
 ERROR = 3
@@ -62,6 +68,21 @@ is still inside :data:`RESULT`, four map levels further in, so
 
 API_TRAIT = 8
 """API that reads and writes a trait's attributes."""
+
+
+class AuthMode(IntEnum):
+    """Where the tokens that authorize a session came from."""
+
+    PAIRING = 1
+    """The lock itself, which issued them when it was paired locally.
+
+    This has not been run from here. It is what schlage-uweave sends to a
+    BE459.
+    """
+
+    TOKEN = 2
+    """The cloud service."""
+
 
 METHOD_AUTHORIZE = 1
 """Method that authorizes a session."""
@@ -238,7 +259,6 @@ _LOCK_STATE_REPORT_PATH = (1, 0, 0, 1)
 _AUTH_KIND = 0
 _AUTH_ROLE = 1
 _AUTH_TOKEN = 2
-_AUTH_KIND_CAT = 2
 _AUTH_ROLE_DEFAULT = 0
 
 # Params of a trait call.
@@ -339,24 +359,24 @@ def lock_state_report(result: Any) -> Any:
     return value
 
 
-def authorize_cat(cat: bytes) -> bytes:
+def authorize_cat(cat: bytes, mode: AuthMode = AuthMode.TOKEN) -> bytes:
     """Encodes the call that authorizes a session with a CAT.
 
     This is the first encrypted record of a session.
 
     :param cat: The Cloud Access Token, decoded to bytes.
     :type cat: bytes
+    :param mode: Where the token came from.
+    :type mode: pyschlage.ble.AuthMode
     :rtype: bytes
     """
-    return encode_request(
-        API_AUTHORIZATION,
-        METHOD_AUTHORIZE,
-        {
-            _AUTH_KIND: _AUTH_KIND_CAT,
-            _AUTH_ROLE: _AUTH_ROLE_DEFAULT,
-            _AUTH_TOKEN: cat,
-        },
-    )
+    params: dict[int, Any] = {_AUTH_KIND: int(mode)}
+    if mode is AuthMode.TOKEN:
+        # The app sends this with a cloud token. schlage-uweave calls the key
+        # deprecated and leaves it out when it authorizes a paired lock.
+        params[_AUTH_ROLE] = _AUTH_ROLE_DEFAULT
+    params[_AUTH_TOKEN] = cat
+    return encode_request(API_AUTHORIZATION, METHOD_AUTHORIZE, params)
 
 
 def read_trait(trait: int, attribute: int, method_id: int = METHOD_GET) -> bytes:
