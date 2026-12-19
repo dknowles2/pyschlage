@@ -5,7 +5,8 @@ engineering the **Schlage Home Android app, version 8.2.0**
 (`com.allegion.leopard`, decompiled with `jadx`). This is a reference for
 contributors; it is not part of the published API documentation.
 
-Everything below was read out of the app itself. Where the app and
+Everything below was read out of the app itself, except where the
+[Bluetooth LE](#bluetooth-le) section names another source. Where the app and
 `pyschlage` disagree, the app is treated as authoritative and the
 difference is called out as a gap.
 
@@ -836,6 +837,19 @@ P-224, HMAC-SHA256, SHA-256), used for the initial out-of-box pairing with
 the lock's PIN. Post-pairing operation does not need SPAKE2 — it uses the
 cloud-issued tokens below.
 
+**Sources.** The app shows which bytes it sends but not always what they
+mean. Two other sources fill that in, and are named wherever they are relied
+on:
+
+- [libuweave](https://github.com/opticron/libuweave/tree/2e5e385654b74a5f934f93e899e53df0a81602cf),
+  a third-party mirror of Google's device-side uWeave stack. It names the
+  fields, but Schlage's firmware is not necessarily this version of it: the
+  locks observed here negotiate protocol version 2, which libuweave does not
+  implement.
+- [schlage-uweave](https://github.com/huguesb/schlage-uweave/blob/bc0f676e470fd7a1b999a7e453cb31f18b6763ce/PROTOCOL.md),
+  an independent Go implementation tested by its author on a BE459 (Arrive).
+  Nothing attributed to it has been reproduced here.
+
 **Verified against hardware.** Everything below has been run against a
 BE489WB (Encode, first generation) and a BE499WB2 (Encode Plus, second
 generation): discovery, the handshake, the session cipher, the trait reads,
@@ -860,15 +874,15 @@ trip would reveal it if either were wrong.
 Two paths have never run. **Minting a fresh CAT**: the flag at byte 4 of
 the step 1 reply was `0` on every attempt against both locks, so that
 branch is unexercised. And access codes, logs and commissioning, none of
-which `pyschlage` implements. No model beyond those two has been tried.
+which `pyschlage` implements. No model beyond those two has been tried here.
 
-**Reading access codes over Bluetooth is confirmed on one model, and the
-rest of that trait is dangerous.** Two real records came off a BE499WB2
+**Reading access codes over Bluetooth is confirmed here on one model, and
+the rest of that trait is dangerous.** Two real records came off a BE499WB2
 with every field id present. Four of the trait's six attributes write, one
 of them deletes every code on the lock, and the method sent appears not to
 matter — probing it emptied a lock. Read
 [Traits and attribute IDs](#traits-and-attribute-ids) before sending
-anything to trait 4.
+anything to trait 4, or to trait 3, which carries a factory reset.
 
 One operational note. What is solid is the advice: **do not read a silent
 lock as a protocol failure without checking what held the link a moment
@@ -926,8 +940,9 @@ writes).
 Records are split across 20-byte GATT writes: a 1-byte header plus up to
 **19** bytes of payload.
 
-The header's high nibble is a 3-bit sequence counter that increments per
-packet and wraps at 8. The low nibble is the packet role:
+The header's top bit marks a control packet. The next three bits are a
+sequence counter that increments per packet and wraps at 8. The low nibble is
+the packet role:
 
 | Low nibble | Meaning |
 | --- | --- |
@@ -935,11 +950,15 @@ packet and wraps at 8. The low nibble is the packet role:
 | `0x8` | first packet of a multi-packet record |
 | `0x0` | middle packet |
 | `0x4` | last packet |
-| `0x1` | incoming connection request (lock-initiated) |
+| `0x1` | connection confirm, the lock's reply to a connection request (control) |
+
+In a control packet, libuweave's `packet_header.h` gives the low nibble as
+`0x0` connection request, `0x1` connection confirm and `0x2` error.
 
 The connection-request packet is special-cased: its header is
-`((counter + 8) << 4) | 0` and the rest of the packet is the raw
-connection-request body, written as one unfragmented buffer.
+`((counter + 8) << 4) | 0`, where the `+ 8` is the control bit, and the rest
+of the packet is the raw connection-request body, written as one unfragmented
+buffer.
 
 That header byte is the `connection_request_byte` the next section lists at
 the head of the request body — there is only one leading byte, not two.
@@ -960,14 +979,20 @@ and completes. Payload is always `packet[1:]`.
 Records are additionally chunked into 1024-byte blocks above the packet
 layer (`MAX_WRITE_BLOCK_SIZE`), which only matters for firmware images.
 
-**The 20-byte packet is the protocol's, not the link's.** A BE489WB
-negotiated an ATT MTU of 247 and still required a 37-byte record to arrive
-as two framed writes; sent as one unframed write that fits the MTU, the
-lock answered `fragmented`. The app agrees: `MAX_WRITE_CBOR_CHARACT_SIZE`
-is 19 and `setupDataWrite` sets `maxOffset = 19` unconditionally, with no
-reference to the negotiated MTU — even though it reads a dynamic-MTU bit
-out of the advertisement (`isDynamicMtuSupported`) and so knows the lock
-can carry more.
+**The 20-byte packet is negotiated, and the app always asks for 20.** The
+connection request carries a maximum packet size and the lock's reply carries
+the size to use (see [Session establishment](#session-establishment)).
+libuweave takes the smaller of the client's figure and its own, rejects
+anything below 20, and defaults its own to 20.
+
+The size is independent of the ATT MTU. A BE489WB negotiated an ATT MTU of
+247 and still required a 37-byte record to arrive as two framed writes; sent
+as one unframed write that fits the MTU, the lock answered `fragmented`. That
+session had negotiated 20. The app is fixed at 20 too:
+`MAX_WRITE_CBOR_CHARACT_SIZE` is 19 and `setupDataWrite` sets
+`maxOffset = 19` unconditionally, even though it reads a dynamic-MTU bit out
+of the advertisement (`isDynamicMtuSupported`). Whether any lock grants more
+than 20 when asked is untested.
 
 ### Session establishment
 
@@ -983,44 +1008,60 @@ runs both through the app's `stringToBytes`, which is
 
 ```
 connection_request_byte
-00 01           oldest protocol version, big-endian
-00 02           newest protocol version
-00 14           largest packet accepted, 20 bytes
-02              security mode, 2 = token
-client_random   (12 random bytes)
+uint16  min_version       = 1     (all big-endian)
+uint16  max_version       = 2
+uint16  max_packet_size   = 20
+uint8   crypto_mode       = 2
+client_random                     (12 random bytes)
 ```
 
-The app builds the seven bytes after the header as seven CBOR integers,
-which encode to the same bytes. An earlier version of this document read
-them as seven separate items. The layout above is from
-[`schlage-uweave`](https://github.com/huguesb/schlage-uweave), which follows
-Google's `libuweave` and was tested on an Arrive (`be459wb`).
+These are fixed-width integers, **not CBOR**. The app builds the same bytes
+by adding `0, 1, 0, 2, 0, 20, 2` to a `CborBuilder`, which works only because
+CBOR encodes an integer below 24 as itself. Encoding a packet size of 24 or
+more that way would corrupt the record. The field names come from libuweave's
+`handle_connection_request_` (`device_channel.c`) and
+`uw_channel_encryption_init_` (`channel_encryption.c`).
 
-The app has a second, unsecured variant of this record
-(`setupUnsecureConnectionRequest`), used for commissioning. It offers
-version 1 only, sends security mode `0` and carries no nonce:
+| Crypto mode | Meaning |
+| --- | --- |
+| `0` | passthrough — no encryption, and no random follows |
+| `1` | Ed25519, unimplemented in libuweave |
+| `2` | token (SAT) handshake, with a 12-byte random following |
+
+The app has a second, unsecured variant (`setupUnsecureConnectionRequest`),
+used for commissioning:
 
 ```
 secure     00 01  00 02  00 14  02   + 12 random bytes
 unsecure   00 01  00 01  00 14  00   + nothing
 ```
 
-The lock replies with the version it chose and its packet size, in the same
-encoding. What follows depends on that version:
+The **crypto mode** is what makes the second one unsecured. Its lower
+`max_version` does not: schlage-uweave offers version 1 with crypto mode `2`
+and runs fully encrypted sessions with a BE459 that way.
+
+The lock replies with a connection confirm:
 
 ```
-version 2   00 02  00 14  <flag>  server_random
-version 1   00 01  00 14          server_random
+uint16  version
+uint16  packet_size
+uint8   flag                      (version 2 only)
+server_random                     (12 random bytes)
 ```
 
-So a client has to read the version before it can find the nonce. A BE489WB
-and a BE499WB2 both chose version 2 when offered 1 to 2. `schlage-uweave`
-offers only version 1, and a BE459 accepts it. What a BE459 or a BE479
+Both locks observed here answered `00 02  00 14  <flag>`, so version 2 with
+20-byte packets. The app reads `server_random` from `response[5:]` and tests
+the flag, `response[4]`, in `checkNZRV` ("check non-zero random value").
+
+**Check the version before using those offsets.** A version 1 reply has no
+flag, in both libuweave and schlage-uweave, so `server_random` is
+`response[4:]`. Reading one at the version 2 offsets takes the first random
+byte as a flag and leaves an 11-byte random. Which version a BE459 or a BE479
 chooses when offered both is untested.
 
-The flag is what the app's `checkNZRV` tests, as `response[4]`. Nothing in
-the request asks a lock for a challenge: the flag is the lock's own state.
-The unsecured mode is not something to aim at a commissioned lock.
+It follows that a client offering only version 1 might never see the flag,
+and so never need the fresh CAT described below. That is an inference, and
+has not been tried on an Encode or Encode Plus.
 
 **2. `EXTEND_SAT`** — mint a session token from the SAT macaroon:
 
@@ -1155,9 +1196,9 @@ The salt is hardcoded in the app
 CBOR map {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: <cat_bytes>}}
 ```
 
-Param 0 is the authorization mode: `2` for a token the cloud issued. For
-tokens a lock issued itself when paired locally, `schlage-uweave` sends mode
-`1` and leaves out param 1.
+In libuweave, param `0` is the auth mode (`1` pairing, `2` token), `1` is a
+deprecated role and `2` is the token itself. For tokens a lock issued itself
+when paired locally, schlage-uweave sends mode `1` and leaves out param `1`.
 
 After this the session is usable and operation-specific RPCs follow.
 
@@ -1166,7 +1207,7 @@ After this the session is usable and operation-specific RPCs follow.
 Every record after the session key exists is AES-128-EAX with a 96-bit tag:
 
 ```python
-nonce = session_id + bytes([direction]) + b"\x00\x00" + bytes([counter])
+nonce = session_id + bytes([direction]) + counter.to_bytes(3, "big")
 # direction 0x01 = app -> lock, 0x03 = lock -> app
 # counter starts at 1 and increments per record, per direction
 ```
@@ -1184,14 +1225,20 @@ the key would repeat nonces, which EAX does not survive: it is
 encrypt-then-MAC over CTR, so one repeated nonce leaks the XOR of the two
 plaintexts and undermines the tag.
 
-The counter is a single byte and the app writes it as `(byte) counter`, a
-truncating cast, so it wraps silently from 255 to 0 — nonce reuse on a
-session long enough to reach it. Renegotiating the session is the safe
-response; the app does not.
+**The counter is three bytes, big-endian**, per libuweave's
+`channel_encryption.c`, which refuses to continue a session once it would
+exceed 2^24 - 1. The app gets this wrong: it writes two zero bytes and then
+`(byte) counter`, a truncating cast. The two agree up to 255. At 256 the app
+wraps to 0, and from 257 it reuses nonces, while a lock following libuweave
+would expect `00 01 00` at 256 and fail to decrypt. No session here has run
+that long, so the behavior past 255 is unobserved on hardware.
 
 A second variant encrypts commissioning payloads: `AES-EAX` with a 1-byte
-nonce of `0x00` to encrypt and `0x01` to decrypt
-(`EAX.processAESEAX`). It still takes a key, just not the session key.
+nonce of `0x00` to encrypt and `0x01` to decrypt (`EAX.processAESEAX`). Its
+key is the first 16 bytes of the SPAKE2 shared secret, according to
+schlage-uweave and consistent with libuweave's `pairing_request.c`. Nonce
+`0x00` covers the timestamp the client sends, and `0x01` the CAT and SAT the
+lock returns.
 
 ### RPC envelope
 
@@ -1200,28 +1247,41 @@ The record is a CBOR map with integer keys:
 | Key | Meaning |
 | --- | --- |
 | 1 | API id |
-| 2 | Request id, called the method below |
+| 2 | Request id, echoed in the reply; called the *method* below |
 | 3 | Error map, present only on failures |
 | 4 | *(inside the error map)* error code |
+| 5 | *(inside the error map)* error message |
 | 16 | Params |
 | 17 | Result |
 
-API ids observed: `5` (authorization / CAT), `6` (lock-state read),
-`8` (traits).
+API ids the app uses after pairing: `5` (authorization / CAT), `6`
+(lock-state read), `8` (traits). libuweave names `8` as command execution,
+and also defines `0` info, `2` and `3` pairing start and confirm, `9` setup,
+and `24` and `25` access-control claim and confirm.
 
-**Key 2 is probably a request id that the lock only echoes.** `libuweave`
-names it `PRIVET_RPC_KEY_REQUEST_ID`, and `schlage-uweave` and its Python
-port both see it returned in the reply. The app hardcodes a constant for
-each operation rather than counting up, which is why this document calls it
-a method. If the lock does ignore it, the API, trait and attribute alone
-decide what a call does. That would explain trait 4, where a "get" added an
-access code. It is an inference, so send the constants the app sends, and
-never count on a "read" method to make a call safe.
+**Key 2 is a request id, not a method selector.** The app makes it look like
+a selector, by hardcoding a value at every call site and never matching a
+reply against it. But in libuweave the key is
+`PRIVET_RPC_KEY_REQUEST_ID`: it is copied into the reply and plays no part in
+dispatch. There, an API 8 call is dispatched on the trait and attribute alone.
 
-The app's constants are scoped to their API, so the same number appears
-under different API ids for unrelated calls.
+The evidence from locks fits that. schlage-uweave authorizes with `3` where
+the app sends `1`, and reads the access code length (trait 5, attribute 15)
+with `4` where the app sends `2`; both work on its BE459. And sending the
+"read" method to trait 4 here still performed the attribute's own operation.
 
-| API | Method | Call | Params |
+Three consequences:
+
+- **The method is no protection.** `4` does not make a call a read. Only the
+  trait and attribute decide what happens.
+- **It must be present.** libuweave will not reply to a request without one.
+- An incrementing id should be accepted, but has not been tried. Sending the
+  app's own values, tabulated below, is the conservative choice.
+
+The app's values are reused across APIs and traits, so none of them
+identifies an operation by itself.
+
+| API | Method the app sends | Call | Params |
 | --- | --- | --- | --- |
 | 5 | 1 | authorize with a CAT | `{0: 2, 1: 0, 2: cat}` |
 | 6 | 3 | read the lock state | none — the record is just `{1: 6, 2: 3}` |
@@ -1233,23 +1293,40 @@ under different API ids for unrelated calls.
 
 `user_id_bytes` is the 16-byte big-endian account UUID.
 
-**Methods 2, 3 and 5 mean different things on different traits, and no
-name fits all of them.** Outside trait 4, method 2 reads a lock config
-scalar, 3 updates and 5 lists. On trait 4 — access codes — method 2
-*deletes* a code, 3 adds, overwrites or moves the read cursor depending on
-the attribute, and 5 deletes every code. So a constant named for one
-trait's behaviour is actively misleading on another: "add" deletes there
-and "update" adds.
+**Do not name a constant after a method.** Outside trait 4, the app mostly
+sends `2` to read a lock config scalar, `3` to update and `5` to list. On
+trait 4 — access codes — it sends `2` to *delete* a code, `3` to add,
+overwrite or move the read cursor, and `5` to delete every code. On trait 3
+it sends `2` both to check for history and to factory-reset the lock. The
+number never carried the meaning; the attribute does.
 
-Only methods 4 and 7 appear to mean the same thing everywhere they are
-used. Treat the rest as opaque ids and look up the trait's own table
-below.
 `SenseBlePeripheral.requestDataWithRequest` hardcodes `4`, `saveData`
 hardcodes `7`, `sendCATPostPairing` `1`. The exception is
 `requestLockConfigGroupWithRequestId`, which takes the method as a
 parameter — and both of its callers pass `2`, to read the access code
 length (trait 5, attribute 15). The access code and credential command
 factories use `2`, `3` and `5`.
+
+**Errors can arrive at two levels.** A request the lock rejects outright
+carries the error map at envelope key `3`. libuweave also has a second place:
+the result of an API 8 call is a command object, and a command that ran and
+failed is reported inside it, with envelope key `3` absent.
+
+| Command object key | Meaning |
+| --- | --- |
+| 4 | state: `0` done, `1` in progress, `2` error, `3` queued, `4` cancelled |
+| 5 | command id, when in progress or queued |
+| 17 | the command's result, when done |
+| 18 | the command's error map, when failed |
+
+So a failed command would look like `{2: 7, 17: {4: 2, 18: {4: 5}}}`. No lock
+has been seen to send one, but a client that checks only envelope key `3`
+would take it for success. Treat a nonzero state as not done too.
+
+The error codes are libuweave's `UwStatus` values (`uweave/status.h`). Four
+have been reported from a BE459 by schlage-uweave: `2` invalid input, `5`
+command not found (an attribute the lock lacks), `110` storage error, and
+`145` pairing reset required.
 
 How deep the payload sits depends on the API, and each app operation
 hardcodes its own path into the reply.
@@ -1284,8 +1361,21 @@ in general. It happens to be right for every API 8 reply.
 
 ### Traits and attribute IDs
 
-Trait ids: `1` lock data, `4` access codes and credentials, `5` lock config
-group, `6` access-point params.
+Trait ids: `1` lock data, `3` history and factory reset, `4` access codes and
+credentials, `5` lock config group, `6` access-point params.
+
+> **Trait 3, attribute 3 is a factory reset.** It erases the lock's pairing,
+> access codes and settings. schlage-uweave documents it from the app as
+> `{1: 8, 2: 2, 16: {0: 3, 1: 3}}`, with no further parameters. Since the
+> method is not what selects the operation, assume that *any* request for
+> that attribute resets the lock, including one that looks like a read. Never
+> sweep this trait.
+>
+> The history read is easy to get wrong here. schlage-uweave describes
+> `{1: 8, 2: 3, 16: {0: 3, 1: <n>}}`, where `<n>` is the number of entries to
+> fetch at once — in the same position as the attribute. Asking for **three**
+> entries would therefore name the factory reset. Its BE459 accepts only `1`.
+> None of this has been sent to a lock here.
 
 Lock data (trait 1):
 
@@ -1355,18 +1445,20 @@ ask it. So the capability exists on hardware the app does not use it on:
 The trait is presumably common firmware while code management for a
 Wi-Fi-family lock is routed through the cloud.
 
-Whether other models serve it is **unknown**. A BE489WB appeared not to —
-it answered the select with `0` and then returned a map that was not a
-record — but that reading is withdrawn: probing had deleted that lock's
-access codes before those calls ran, so `0` is simply the right answer for
-an empty store and says nothing about the model. The earlier inference of
-a per-firmware difference rested on it and is withdrawn too.
+A BE459 serves it too: schlage-uweave reports adding, listing and deleting
+codes on one. Whether the remaining models do is **unknown**. A BE489WB
+appeared not to — it answered the select with `0` and then returned a map
+that was not a record — but that reading is withdrawn: probing had deleted
+that lock's access codes before those calls ran, so `0` is simply the right
+answer for an empty store and says nothing about the model. The earlier
+inference of a per-firmware difference rested on it and is withdrawn too.
 
 > **The attribute is the operation, and the method does not protect you.**
 > Sending *any* method to an attribute appears to perform that attribute's
 > operation. A `METHOD_GET` to attribute 0 — a call that looks like a read
 > by every other trait's convention — was present in two sweeps of a real
-> lock, and both logged event 14, `ACCESS_CODE_USER_ADDED`. Treat the
+> lock, and both logged event 14, `ACCESS_CODE_USER_ADDED`. That is what
+> [key 2 being a request id](#rpc-envelope) predicts. Treat the
 > attribute as the whole of the request and send no attribute on this trait
 > whose operation you do not intend.
 
@@ -1400,8 +1492,10 @@ repeatedly. `BleReadAccessCodeUsers` does, in order:
    sent once. Note the inner map holds only `0: 0`: **no user id**, unlike
    every other write on API 8.
 4. The reply's payload is a bare integer, and it is **not the number of
-   records**. It is how many remain *after* the one about to be read: a
-   lock holding two codes answers `1`, and a lock holding one answers `0`.
+   records**. A lock holding one code answered `0` and a lock holding two
+   answered `1`; schlage-uweave saw `1` from a lock holding three. That rules
+   out a count of what remains, and fits a flag meaning "more than one", but
+   three observations do not settle it.
 
    `isAccessCodeUsersAvailable` nonetheless requires it to be greater than
    zero before reading anything, so **the app as written cannot read a
