@@ -167,6 +167,15 @@ class TestGattChannel:
         with pytest.raises(BleSessionError, match="disconnected"):
             await asyncio.wait_for(channel.read(), 5.0)
 
+    async def test_a_failed_subscription_is_a_session_error(
+        self, channel: backend.GattChannel, client: FakeBleakClient
+    ) -> None:
+        with (
+            mock.patch.object(client, "start_notify", side_effect=BleakError("gone")),
+            pytest.raises(BleSessionError, match="could not subscribe .*: gone"),
+        ):
+            await channel.start()
+
     async def test_a_failed_write_is_a_session_error(
         self, channel: backend.GattChannel, client: FakeBleakClient
     ) -> None:
@@ -573,6 +582,13 @@ class TestConnect:
                 assert got.is_locked is True
         assert radio.unnotified == [backend.RX_DATA]
         assert not radio.entered
+
+    async def test_rejects_the_none_find_lock_returns(self) -> None:
+        with pytest.raises(TypeError, match="find_lock"):
+            async with backend.connect(
+                cast(BLEDevice, None), sat=sat(), cat=CAT, user_id=USER_ID
+            ):
+                pass  # pragma: no cover
 
     async def test_unsubscribes_when_the_handshake_fails(self) -> None:
         radio = FakeRadio()

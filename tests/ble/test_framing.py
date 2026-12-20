@@ -123,6 +123,14 @@ class TestReassembler:
         with pytest.raises(ValueError, match="empty"):
             framing.Reassembler().feed(b"")
 
+    def test_an_empty_packet_discards_a_partial_record(self) -> None:
+        reassembler = framing.Reassembler()
+        reassembler.feed(bytes([0x08]) + b"one")
+        with pytest.raises(ValueError, match="empty"):
+            reassembler.feed(b"")
+        with pytest.raises(ValueError, match="never started"):
+            reassembler.feed(bytes([0x14]) + b"two")
+
     def test_rejects_an_unknown_role(self) -> None:
         with pytest.raises(ValueError, match="unknown packet role"):
             framing.Reassembler().feed(bytes([0x02]) + b"x")

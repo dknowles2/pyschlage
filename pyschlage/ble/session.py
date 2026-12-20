@@ -201,6 +201,9 @@ class Session:
         """Runs the handshake and returns the cipher of the session it opened."""
         sat_bytes = crypto.decode_token(sat)
         cat_bytes = crypto.decode_token(cat)
+        # Only to fail on a SAT that is missing or malformed before the lock is
+        # involved.
+        crypto.Macaroon.decode(sat_bytes)
 
         client_random = secrets.token_bytes(crypto.RANDOM_LEN)
         await self._channel.write_connection_request(

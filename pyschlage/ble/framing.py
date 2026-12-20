@@ -119,6 +119,9 @@ class Reassembler:
             with it, or the record is longer than :data:`MAX_RECORD_SIZE`. Any
             partial record is discarded.
         """
+        # Taken out of the instance, so that every path below which does not
+        # put it back, the errors included, discards the partial record.
+        buffer, self._buffer = self._buffer, None
         if not packet:
             raise ValueError("packet is empty")
 
@@ -128,9 +131,6 @@ class Reassembler:
         counter = (packet[0] >> 4) % _COUNTER_WRAP
         payload = packet[1:]
 
-        # Taken out of the instance, so that every path below which does not
-        # put it back, the errors included, discards the partial record.
-        buffer, self._buffer = self._buffer, None
         if role in (SINGLE, CONNECTION_REQUEST):
             return bytes(payload)
         if role == FIRST:

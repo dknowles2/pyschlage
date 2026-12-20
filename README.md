@@ -101,6 +101,8 @@ import pyschlage.ble
 # `schlage` and `lock` come from `pyschlage.aio`, as above. The lock's session
 # tokens come from the cloud service; treat them as secrets.
 device = await pyschlage.ble.find_lock(lock)
+if device is None:
+    raise RuntimeError("Lock not found. Is it awake and in range?")
 async with pyschlage.ble.connect(
     device,
     sat=lock.sat,

@@ -233,6 +233,8 @@ also ask for a freshly minted token, which
     import pyschlage.ble
 
     device = await pyschlage.ble.find_lock(lock)
+    if device is None:
+        raise RuntimeError("Lock not found. Is it awake and in range?")
     async with pyschlage.ble.connect(
         device,
         sat=lock.sat,

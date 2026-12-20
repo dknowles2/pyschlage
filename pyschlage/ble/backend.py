@@ -133,8 +133,13 @@ class GattChannel:
 
         The characteristic only supports indications, and bleak subscribes with
         whichever of notifications and indications it advertises.
+
+        :raise pyschlage.exceptions.BleSessionError: When subscribing fails.
         """
-        await self._client.start_notify(RX_DATA, self._on_packet)
+        try:
+            await self._client.start_notify(RX_DATA, self._on_packet)
+        except BleakError as ex:
+            raise BleSessionError(f"could not subscribe to the lock: {ex}") from ex
 
     async def stop(self) -> None:
         """Unsubscribes."""
@@ -466,7 +471,13 @@ async def connect(
     :type timeout: float
     :raise pyschlage.exceptions.BleSessionError: When the handshake fails.
     :raise pyschlage.exceptions.UWeaveError: When the lock rejects the session.
+    :raise TypeError: When the device is None, as :func:`find_lock` returns for
+        a lock it did not see.
     """
+    # Not a check for BleakClient: Home Assistant replaces that class at
+    # runtime, so a good client need not be an instance of the one held here.
+    if device is None:
+        raise TypeError("device is None; find_lock() returns that for an unseen lock")
     connection: AbstractAsyncContextManager[BleakClient] = (
         BleakClient(device)
         if isinstance(device, (BLEDevice, str))
