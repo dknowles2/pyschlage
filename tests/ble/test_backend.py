@@ -1,5 +1,7 @@
 """Tests for the Bluetooth LE transport and backend."""
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Self, cast
 from unittest import mock
@@ -7,6 +9,7 @@ from unittest import mock
 from bleak import BleakClient
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
+from bleak.exc import BleakError
 import cbor2
 import pytest
 
@@ -34,6 +37,7 @@ class FakeBleakClient:
         self.notified: list[str] = []
         self.unnotified: list[str] = []
         self.entered = False
+        self.is_connected = True
         self._callback: Any = None
 
     async def __aenter__(self) -> Self:
@@ -141,6 +145,36 @@ class TestGattChannel:
         await channel.start()
         with pytest.raises(BleSessionError, match="no record from the lock"):
             await channel.read()
+
+    async def test_read_keeps_waiting_while_the_lock_is_connected(
+        self, client: FakeBleakClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(backend, "_LINK_CHECK_INTERVAL", 0.001)
+        channel = backend.GattChannel(cast(BleakClient, client), timeout=30.0)
+        await channel.start()
+        reading = asyncio.create_task(channel.read())
+        await asyncio.sleep(0.02)
+        client.send(bytes([0x0C]) + b"late")
+        assert await reading == b"late"
+
+    async def test_read_fails_fast_when_the_lock_disconnects(
+        self, client: FakeBleakClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(backend, "_LINK_CHECK_INTERVAL", 0.001)
+        channel = backend.GattChannel(cast(BleakClient, client), timeout=30.0)
+        await channel.start()
+        client.is_connected = False
+        with pytest.raises(BleSessionError, match="disconnected"):
+            await asyncio.wait_for(channel.read(), 5.0)
+
+    async def test_a_failed_write_is_a_session_error(
+        self, channel: backend.GattChannel, client: FakeBleakClient
+    ) -> None:
+        with (
+            mock.patch.object(client, "on_write", side_effect=BleakError("gone")),
+            pytest.raises(BleSessionError, match="could not write to the lock: gone"),
+        ):
+            await channel.write(b"x")
 
     async def test_read_surfaces_a_bad_packet(
         self, channel: backend.GattChannel, client: FakeBleakClient
@@ -282,6 +316,7 @@ class TestBleBackend:
             (Setting.BEEPER_ENABLED, 0, 2, "beeper_enabled", False),
             (Setting.LOCK_AND_LEAVE_ENABLED, 1, 12, "lock_and_leave_enabled", True),
             (Setting.AUTO_LOCK_TIME, 15, 4, "auto_lock_time", 15),
+            (Setting.BEEPER_ENABLED, True, 2, "beeper_enabled", True),
         ],
     )
     async def test_set_setting(
@@ -299,6 +334,8 @@ class TestBleBackend:
         assert params[0] == uweave.TRAIT_LOCK_CONFIG
         assert params[1] == attribute
         assert params[2][0] == value
+        # Not a bool, which CBOR encodes as something other than an integer.
+        assert type(params[2][0]) is int
         # The lock does not report the setting back, so the snapshot carries
         # what was asked for.
         assert getattr(got, field) == want
@@ -480,22 +517,26 @@ class TestDiscover:
         discover.assert_awaited_once_with(timeout=1.0, return_adv=True)
         assert list(got) == ["lock"]
 
-    async def test_find_lock_returns_the_match(self) -> None:
-        lock = Lock(device_id="x", mac_address="02:EC:33:5A:A6:D2")
+    @pytest.mark.parametrize(
+        ("mac_address", "found"),
+        [("02:EC:33:5A:A6:D2", True), ("F0:42:8B:10:71:B1", False)],
+    )
+    async def test_find_lock_stops_at_the_match(
+        self, mac_address: str, found: bool
+    ) -> None:
+        lock = Lock(device_id="x", mac_address=mac_address)
         found_device = device("handle")
-        found = {"a": (found_device, advertisement(BE489_PAYLOAD))}
-        with mock.patch.object(
-            backend.BleakScanner, "discover", new=mock.AsyncMock(return_value=found)
-        ):
-            assert await backend.find_lock(lock, timeout=1.0) is found_device
 
-    async def test_find_lock_returns_none_when_absent(self) -> None:
-        lock = Lock(device_id="x", mac_address="F0:42:8B:10:71:B1")
-        found = {"a": (device("handle"), advertisement(BE489_PAYLOAD))}
-        with mock.patch.object(
-            backend.BleakScanner, "discover", new=mock.AsyncMock(return_value=found)
-        ):
-            assert await backend.find_lock(lock, timeout=1.0) is None
+        async def scan(
+            wanted: Callable[[BLEDevice, AdvertisementData], bool], timeout: float
+        ) -> BLEDevice | None:
+            assert timeout == 1.0
+            seen = advertisement(BE489_PAYLOAD)
+            return found_device if wanted(found_device, seen) else None
+
+        with mock.patch.object(backend.BleakScanner, "find_device_by_filter", new=scan):
+            got = await backend.find_lock(lock, timeout=1.0)
+        assert got is (found_device if found else None)
 
 
 class TestConnect:

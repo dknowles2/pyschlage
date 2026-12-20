@@ -1,13 +1,13 @@
 """Cryptography for the uWeave BLE session.
 
-The constructions are reproduced as the app performs them. None of it has been
-exercised against a real lock; where the app's own behavior is unsafe, this
+The constructions are reproduced as the app performs them, and a BE489WB and a
+BE499WB2 have both accepted them. Where the app's own behavior is unsafe, this
 module refuses rather than copying it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 from typing import Any
 
@@ -59,8 +59,12 @@ class Macaroon:
     caveats: list[Any]
     """The caveats, in the order they were added."""
 
-    tag: bytes
-    """The HMAC-SHA256 tag, truncated to :data:`TAG_LEN`."""
+    tag: bytes = field(repr=False)
+    """The HMAC-SHA256 tag, truncated to :data:`TAG_LEN`.
+
+    A SAT's tag is the secret every session key derives from, so it is kept
+    out of the repr.
+    """
 
     @classmethod
     def decode(cls, data: bytes) -> Macaroon:
@@ -68,7 +72,8 @@ class Macaroon:
 
         The caveats and the tag are two items written one after the other, not
         an array holding both. The whole thing arrives wrapped in an outer byte
-        string from the cloud service, which this unwraps.
+        string from the cloud service, which this unwraps. It is wrapped once,
+        so this unwraps once.
 
         :param data: The CBOR-encoded macaroon.
         :type data: bytes
@@ -76,16 +81,20 @@ class Macaroon:
         :raise pyschlage.exceptions.BleSessionError: When the representation is
             not a macaroon.
         """
-        decoder = cbor2.CBORDecoder(io.BytesIO(data))
-        first = decoder.decode()
-        if isinstance(first, bytes):
-            # An outer byte string holding the real representation.
-            return cls.decode(first)
-        if not isinstance(first, list):
-            raise BleSessionError(
-                f"macaroon starts with {type(first).__name__}, expected caveats"
-            )
-        tag = decoder.decode()
+        try:
+            decoder = cbor2.CBORDecoder(io.BytesIO(data))
+            first = decoder.decode()
+            if isinstance(first, bytes):
+                # An outer byte string holding the real representation.
+                decoder = cbor2.CBORDecoder(io.BytesIO(first))
+                first = decoder.decode()
+            if not isinstance(first, list):
+                raise BleSessionError(
+                    f"macaroon starts with {type(first).__name__}, expected caveats"
+                )
+            tag = decoder.decode()
+        except cbor2.CBORDecodeError as ex:
+            raise BleSessionError(f"macaroon is not valid CBOR: {ex}") from ex
         if not isinstance(tag, bytes):
             raise BleSessionError(
                 f"macaroon tag is {type(tag).__name__}, expected bytes"
@@ -112,11 +121,14 @@ def decode_token(value: str | bytes) -> bytes:
     :param value: The token, as hex or as the bytes it decodes to.
     :type value: str or bytes
     :rtype: bytes
-    :raise ValueError: When the string is not hex.
+    :raise pyschlage.exceptions.BleSessionError: When the string is not hex.
     """
     if isinstance(value, bytes):
         return value
-    return bytes.fromhex(value)
+    try:
+        return bytes.fromhex(value)
+    except ValueError as ex:
+        raise BleSessionError(f"token is not hex: {ex}") from ex
 
 
 def session_tag(
@@ -232,7 +244,7 @@ class RecordCipher:
             # carries on, which repeats a nonce under a live key; refuse
             # instead. Recovery is a fresh handshake, deriving a new key and
             # session id, not a restart of the counters.
-            raise ValueError(
+            raise BleSessionError(
                 f"record counter for direction {direction:#x} overflowed; "
                 "open a new session to continue"
             )
@@ -246,7 +258,8 @@ class RecordCipher:
         :type record: bytes
         :return: The ciphertext with its tag appended.
         :rtype: bytes
-        :raise ValueError: When the record counter has overflowed.
+        :raise pyschlage.exceptions.BleSessionError: When the record counter
+            has overflowed.
         """
         nonce = self._next_nonce(APP_TO_LOCK)
         cipher = AES.new(self._key, AES.MODE_EAX, nonce=nonce, mac_len=MAC_LEN)
@@ -259,11 +272,15 @@ class RecordCipher:
         :param data: The ciphertext with its tag appended.
         :type data: bytes
         :rtype: bytes
-        :raise ValueError: When the data is too short to hold a tag, when the
-            tag does not verify, or when the record counter has overflowed.
+        :raise pyschlage.exceptions.BleSessionError: When the data is too short
+            to hold a tag, when the tag does not verify, or when the record
+            counter has overflowed.
         """
         if len(data) < MAC_LEN:
-            raise ValueError(f"record is shorter than its {MAC_LEN}-byte tag")
+            raise BleSessionError(f"record is shorter than its {MAC_LEN}-byte tag")
         nonce = self._next_nonce(LOCK_TO_APP)
         cipher = AES.new(self._key, AES.MODE_EAX, nonce=nonce, mac_len=MAC_LEN)
-        return cipher.decrypt_and_verify(data[:-MAC_LEN], data[-MAC_LEN:])
+        try:
+            return cipher.decrypt_and_verify(data[:-MAC_LEN], data[-MAC_LEN:])
+        except ValueError as ex:
+            raise BleSessionError("a record from the lock did not verify") from ex

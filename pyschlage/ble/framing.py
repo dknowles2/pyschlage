@@ -35,6 +35,14 @@ LAST = 0x4
 CONNECTION_REQUEST = 0x1
 """Low nibble of a lock-initiated connection request."""
 
+MAX_RECORD_SIZE = 4096
+"""Largest record that will be reassembled.
+
+Nothing documents how long a record a lock may send. The app caps the blocks it
+writes at 1024 bytes, so this leaves room above that while still stopping a
+peripheral that never finishes a record.
+"""
+
 _COUNTER_WRAP = 8
 
 
@@ -87,10 +95,17 @@ class Packetizer:
 
 
 class Reassembler:
-    """Reassembles records from the packets a lock sends."""
+    """Reassembles records from the packets a lock sends.
+
+    The sequence counter is checked between the packets of one record, where a
+    gap would silently corrupt it. It is not checked from one record to the
+    next: the app never looks at it, so nothing establishes that a lock keeps
+    it continuous there, and a lost record already fails to decrypt.
+    """
 
     def __init__(self) -> None:
-        self._buffer = bytearray()
+        self._buffer: bytearray | None = None
+        self._expected = 0
 
     def feed(self, packet: bytes) -> bytes | None:
         """Adds a received packet.
@@ -99,26 +114,41 @@ class Reassembler:
         :type packet: bytes
         :return: The completed record, or None if more packets are needed.
         :rtype: bytes or None
-        :raise ValueError: When the packet is empty or its role is unknown.
+        :raise ValueError: When the packet is empty, its role is unknown, it
+            continues a record that was never started or is out of sequence
+            with it, or the record is longer than :data:`MAX_RECORD_SIZE`. Any
+            partial record is discarded.
         """
         if not packet:
             raise ValueError("packet is empty")
 
         role = packet[0] & 0x0F
+        # The high bit of the header marks a control packet rather than being
+        # part of the counter.
+        counter = (packet[0] >> 4) % _COUNTER_WRAP
         payload = packet[1:]
-        match role:
-            case _ if role in (SINGLE, CONNECTION_REQUEST):
-                self._buffer.clear()
-                return bytes(payload)
-            case _ if role == FIRST:
-                self._buffer = bytearray(payload)
-                return None
-            case _ if role == MIDDLE:
-                self._buffer += payload
-                return None
-            case _ if role == LAST:
-                self._buffer += payload
-                record = bytes(self._buffer)
-                self._buffer.clear()
-                return record
-        raise ValueError(f"unknown packet role: {role:#x}")
+
+        # Taken out of the instance, so that every path below which does not
+        # put it back, the errors included, discards the partial record.
+        buffer, self._buffer = self._buffer, None
+        if role in (SINGLE, CONNECTION_REQUEST):
+            return bytes(payload)
+        if role == FIRST:
+            buffer = bytearray()
+        elif role not in (MIDDLE, LAST):
+            raise ValueError(f"unknown packet role: {role:#x}")
+        elif buffer is None:
+            raise ValueError("packet continues a record that was never started")
+        elif counter != self._expected:
+            raise ValueError(
+                f"packet is out of sequence: got {counter}, expected {self._expected}"
+            )
+
+        buffer += payload
+        if len(buffer) > MAX_RECORD_SIZE:
+            raise ValueError(f"record is longer than {MAX_RECORD_SIZE} bytes")
+        if role == LAST:
+            return bytes(buffer)
+        self._buffer = buffer
+        self._expected = (counter + 1) % _COUNTER_WRAP
+        return None

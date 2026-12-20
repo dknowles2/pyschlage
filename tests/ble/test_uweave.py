@@ -77,6 +77,11 @@ class TestDecodeResponse:
             uweave.decode_response(record)
         assert caught.value.code is None
 
+    @pytest.mark.parametrize("record", [b"", b"\xa1\x01"])
+    def test_raises_when_the_response_is_not_cbor(self, record: bytes) -> None:
+        with pytest.raises(UWeaveError, match="not valid CBOR"):
+            uweave.decode_response(record)
+
     def test_raises_when_the_response_is_not_a_map(self) -> None:
         with pytest.raises(UWeaveError, match="not a map"):
             uweave.decode_response(cbor2.dumps([1, 2, 3]))

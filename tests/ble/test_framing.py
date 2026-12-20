@@ -78,13 +78,46 @@ class TestReassembler:
         reassembler = framing.Reassembler()
         reassembler.feed(bytes([0x08]) + b"abandoned")
         assert reassembler.feed(bytes([0x08]) + b"one") is None
-        assert reassembler.feed(bytes([0x04]) + b"two") == b"onetwo"
+        assert reassembler.feed(bytes([0x14]) + b"two") == b"onetwo"
 
     def test_a_single_packet_discards_a_partial_record(self) -> None:
         reassembler = framing.Reassembler()
         reassembler.feed(bytes([0x08]) + b"partial")
         assert reassembler.feed(bytes([0x0C]) + b"whole") == b"whole"
-        assert reassembler.feed(bytes([0x04]) + b"tail") == b"tail"
+        with pytest.raises(ValueError, match="never started"):
+            reassembler.feed(bytes([0x14]) + b"tail")
+
+    @pytest.mark.parametrize("role", [framing.MIDDLE, framing.LAST])
+    def test_rejects_an_orphan_packet(self, role: int) -> None:
+        with pytest.raises(ValueError, match="never started"):
+            framing.Reassembler().feed(bytes([role]) + b"x")
+
+    @pytest.mark.parametrize("header", [0x00, 0x20, 0x24])
+    def test_rejects_a_gap_or_a_repeat_within_a_record(self, header: int) -> None:
+        reassembler = framing.Reassembler()
+        reassembler.feed(bytes([0x08]) + b"one")
+        with pytest.raises(ValueError, match="out of sequence"):
+            reassembler.feed(bytes([header]) + b"x")
+        # The partial record went with it.
+        with pytest.raises(ValueError, match="never started"):
+            reassembler.feed(bytes([0x14]) + b"x")
+
+    def test_the_sequence_wraps_within_a_record(self) -> None:
+        reassembler = framing.Reassembler()
+        reassembler.feed(bytes([0x78]) + b"one")
+        assert reassembler.feed(bytes([0x04]) + b"two") == b"onetwo"
+
+    def test_a_gap_between_records_is_allowed(self) -> None:
+        reassembler = framing.Reassembler()
+        assert reassembler.feed(bytes([0x0C]) + b"one") == b"one"
+        assert reassembler.feed(bytes([0x5C]) + b"two") == b"two"
+
+    def test_rejects_a_record_that_never_ends(self) -> None:
+        reassembler = framing.Reassembler()
+        packets = framing.Packetizer().split(bytes(framing.MAX_RECORD_SIZE + 1))
+        with pytest.raises(ValueError, match="longer than"):
+            for packet in packets:
+                reassembler.feed(packet)
 
     def test_rejects_an_empty_packet(self) -> None:
         with pytest.raises(ValueError, match="empty"):
@@ -94,7 +127,7 @@ class TestReassembler:
         with pytest.raises(ValueError, match="unknown packet role"):
             framing.Reassembler().feed(bytes([0x02]) + b"x")
 
-    @pytest.mark.parametrize("size", [0, 1, 19, 20, 38, 39, 100, 1024])
+    @pytest.mark.parametrize("size", [0, 1, 19, 20, 38, 39, 100, 1024, 4096])
     def test_round_trip(self, size: int) -> None:
         record = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
         record = record[:size]

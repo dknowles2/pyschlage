@@ -1,5 +1,6 @@
 """Tests for the uWeave session handshake."""
 
+import asyncio
 import struct
 from typing import Any
 
@@ -160,11 +161,18 @@ class TestParseConnectionResponse:
             bytes([0, 1, 0, 20]),
             bytes([0, 2, 0, 20]),
             bytes([0, 2, 0, 20, 0]),
+            bytes([0, 2, 0, 20, 0]) + SERVER_RANDOM[:-1],
         ],
     )
     def test_rejects_a_short_response(self, response: bytes) -> None:
         with pytest.raises(BleSessionError, match="too short"):
             session.parse_connection_response(response)
+
+    def test_rejects_a_long_nonce(self) -> None:
+        with pytest.raises(BleSessionError, match="13 bytes, expected 12"):
+            session.parse_connection_response(
+                bytes([0, 2, 0, 20, 0]) + SERVER_RANDOM + b"x"
+            )
 
     def test_rejects_an_unknown_version(self) -> None:
         with pytest.raises(BleSessionError, match="unknown protocol version 3"):
@@ -251,8 +259,74 @@ class TestOpen:
             await sess.open(sat(), CAT)
         assert not sess.is_open
 
+    async def test_is_not_open_when_the_lock_rejects_the_cat(self) -> None:
+        lock = FakeLock()
+        lock.replies_with_envelope({1: 5, 2: 1, 3: {4: 3}})
+        sess = session.Session(lock)
+        with pytest.raises(UWeaveError):
+            await sess.open(sat(), CAT)
+        assert not sess.is_open
+
+    async def test_a_failed_reopen_leaves_it_closed(self) -> None:
+        sess = await opened(FakeLock())
+        with pytest.raises(BleSessionError, match="not hex"):
+            await sess.open("zz", CAT)
+        assert not sess.is_open
+
 
 class TestCall:
+    async def test_concurrent_calls_take_turns(self) -> None:
+        lock = FakeLock()
+        sess = await opened(lock)
+        events: list[str] = []
+        write, read = lock.write, lock.read
+
+        async def slow_write(record: bytes) -> None:
+            events.append("write")
+            await asyncio.sleep(0)
+            await write(record)
+
+        async def slow_read() -> bytes:
+            await asyncio.sleep(0)
+            events.append("read")
+            return await read()
+
+        lock.write = slow_write  # type: ignore[method-assign]
+        lock.read = slow_read  # type: ignore[method-assign]
+        lock.replies_with("first", "second", "third")
+        got = await asyncio.gather(
+            *(sess.read_trait(uweave.TRAIT_LOCK_DATA, a) for a in (1, 2, 3))
+        )
+        assert got == ["first", "second", "third"]
+        assert events == ["write", "read"] * 3
+
+    async def test_a_cancelled_call_closes_the_session(self) -> None:
+        # Its reply is still owed, and the next call would take it for its own.
+        lock = FakeLock()
+        sess = await opened(lock)
+        reading = asyncio.Event()
+
+        async def read() -> bytes:
+            reading.set()
+            await asyncio.Event().wait()
+            raise AssertionError  # pragma: no cover
+
+        lock.read = read  # type: ignore[method-assign]
+        task = asyncio.create_task(sess.read_lock_state())
+        await reading.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not sess.is_open
+
+    async def test_a_reply_that_does_not_verify_closes_the_session(self) -> None:
+        lock = FakeLock()
+        sess = await opened(lock)
+        lock._to_app += 1
+        with pytest.raises(BleSessionError, match="did not verify"):
+            await sess.read_lock_state()
+        assert not sess.is_open
+
     async def test_requires_an_open_session(self) -> None:
         with pytest.raises(BleSessionError, match="not open"):
             await session.Session(FakeLock()).call(b"")
@@ -347,6 +421,8 @@ class TestCall:
         with pytest.raises(UWeaveError) as caught:
             await sess.read_lock_state()
         assert caught.value.code == 7
+        # The lock answered, so the session is still good.
+        assert sess.is_open
 
     async def test_read_lock_state_requires_an_open_session(self) -> None:
         with pytest.raises(BleSessionError, match="not open"):

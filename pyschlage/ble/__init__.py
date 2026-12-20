@@ -38,8 +38,9 @@ a time against a real lock, and is read-only unless asked otherwise.
 
    A record the lock sends that fails to decrypt, or that arrives
    unexpectedly, advances the receive counter and desynchronises the session
-   for good. The app behaves the same way, so this may be inherent; recovery
-   is a new session.
+   for good. The app behaves the same way, so this may be inherent. A call
+   that fails this way, times out or is cancelled therefore closes the
+   session; recovery is a new one.
 
    A lock does not always grant a fresh connection straight after one has
    been **authorized**: a BE489WB answered a second connection's request with
@@ -49,18 +50,25 @@ a time against a real lock, and is read-only unless asked otherwise.
    checking what held the link a moment earlier.
 """
 
-from .backend import (
-    BleBackend,
-    GattChannel,
-    advertised_mac,
-    advertised_name,
-    connect,
-    discover,
-    find_lock,
-    matches,
-)
-from .session import Session
-from .uweave import AuthMode
+try:
+    from .backend import (
+        BleBackend,
+        GattChannel,
+        advertised_mac,
+        advertised_name,
+        connect,
+        discover,
+        find_lock,
+        matches,
+    )
+    from .session import Session
+    from .uweave import AuthMode
+except ModuleNotFoundError as ex:
+    if (ex.name or "").partition(".")[0] not in ("bleak", "cbor2", "Crypto"):
+        raise
+    raise ImportError(
+        "pyschlage.ble needs the ble extra: pip install pyschlage[ble]", name=ex.name
+    ) from ex
 
 __all__ = (
     "AuthMode",

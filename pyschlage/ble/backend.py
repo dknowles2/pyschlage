@@ -24,6 +24,7 @@ from typing import Any
 from bleak import BleakClient, BleakScanner
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
 
 from ..aio.backend import Setting
 from ..aio.lock import Lock
@@ -43,6 +44,11 @@ TX_DATA = "ff530c78-cd50-4bb9-bbd4-0712f32b3796"
 """Characteristic the app writes records to."""
 
 _READ_TIMEOUT = 30.0
+
+# How often a wait for a record checks that the lock is still there. Polling
+# works for a client the caller connected, which is too late to give a
+# disconnection callback.
+_LINK_CHECK_INTERVAL = 0.25
 
 # Which attribute of the lock config trait each setting is written to, and the
 # type the matching field on a snapshot holds.
@@ -152,6 +158,7 @@ class GattChannel:
 
         :param body: The request body.
         :type body: bytes
+        :raise pyschlage.exceptions.BleSessionError: When the write fails.
         """
         await self._write(self._packetizer.connection_request(body))
 
@@ -160,6 +167,7 @@ class GattChannel:
 
         :param record: The record to write.
         :type record: bytes
+        :raise pyschlage.exceptions.BleSessionError: When the write fails.
         """
         for packet in self._packetizer.split(record):
             await self._write(packet)
@@ -168,21 +176,33 @@ class GattChannel:
         # An acknowledged write, as the app uses. Records above 1024 bytes are
         # additionally blocked by the app, which only matters for firmware
         # images and is not done here.
-        await self._client.write_gatt_char(TX_DATA, packet, response=True)
+        try:
+            await self._client.write_gatt_char(TX_DATA, packet, response=True)
+        except BleakError as ex:
+            raise BleSessionError(f"could not write to the lock: {ex}") from ex
 
     async def read(self) -> bytes:
         """Reads the next record the lock sends.
 
         :rtype: bytes
         :raise pyschlage.exceptions.BleSessionError: When no record arrives in
-            time, or when the lock sends a packet that cannot be reassembled.
+            time, when the lock disconnects, or when it sends a packet that
+            cannot be reassembled.
         """
-        try:
-            record = await asyncio.wait_for(self._records.get(), self._timeout)
-        except TimeoutError as ex:
-            raise BleSessionError(
-                f"no record from the lock within {self._timeout}s"
-            ) from ex
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._timeout
+        while True:
+            wait = min(_LINK_CHECK_INTERVAL, deadline - loop.time())
+            try:
+                record = await asyncio.wait_for(self._records.get(), wait)
+                break
+            except TimeoutError as ex:
+                if not self._client.is_connected:
+                    raise BleSessionError("the lock disconnected") from ex
+                if loop.time() >= deadline:
+                    raise BleSessionError(
+                        f"no record from the lock within {self._timeout}s"
+                    ) from ex
         if isinstance(record, Exception):
             raise BleSessionError(str(record)) from record
         return record
@@ -257,6 +277,9 @@ class BleBackend:
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
         """
         attribute, field_type = _BLE_ATTRIBUTES[setting]
+        # A bool passes for an int but encodes as CBOR true or false, where the
+        # lock expects an integer.
+        value = int(value)
         await self._session.write_trait(
             uweave.TRAIT_LOCK_CONFIG, attribute, value, self._user_id
         )
@@ -390,18 +413,20 @@ async def discover(timeout: float = 10.0) -> dict[str, tuple[BLEDevice, Any]]:
 async def find_lock(lock: Lock, *, timeout: float = 10.0) -> BLEDevice | None:
     """Scans for one lock and returns its device, or None if it is not there.
 
+    This returns as soon as the lock is seen.
+
     A lock that is asleep does not advertise; a keypad press wakes it.
 
     :param lock: The lock to look for.
     :type lock: pyschlage.aio.Lock
-    :param timeout: Seconds to scan for.
+    :param timeout: Seconds to scan for before giving up.
     :type timeout: float
     :rtype: bleak.backends.device.BLEDevice or None
     """
-    for device, advertisement in (await discover(timeout=timeout)).values():
-        if matches(lock, device, advertisement):
-            return device
-    return None
+    return await BleakScanner.find_device_by_filter(
+        lambda device, advertisement: matches(lock, device, advertisement),
+        timeout=timeout,
+    )
 
 
 @asynccontextmanager
@@ -424,14 +449,16 @@ async def connect(
     :param device: The lock, its address, or a connected client for it.
     :type device: bleak.backends.device.BLEDevice or bleak.BleakClient or str
     :param sat: The lock's SAT macaroon, as the hex the cloud service reports
-        or as the bytes it decodes to.
+        in :attr:`pyschlage.aio.Lock.sat` or as the bytes it decodes to.
     :type sat: str or bytes
-    :param cat: The lock's Cloud Access Token, in the same form.
+    :param cat: The lock's Cloud Access Token, in the same form, from
+        :attr:`pyschlage.aio.Lock.cat`.
     :type cat: str or bytes
     :param user_id: The account making the changes, which the lock records.
     :type user_id: str
     :param mint_cat: Mints a fresh Cloud Access Token, for the case where the
-        lock asks for one.
+        lock asks for one. :meth:`pyschlage.aio.Schlage.mint_cat` does this
+        once the lock is bound to it.
     :type mint_cat: collections.abc.Callable or None
     :param auth_mode: Where the tokens came from.
     :type auth_mode: pyschlage.ble.AuthMode

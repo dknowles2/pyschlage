@@ -12,8 +12,7 @@ state, and writes nothing. Locking and unlocking a real door is behind
 
 It does not touch the trait that holds the access codes at all. Reading that
 trait by trying method and attribute ids added a code to two locks and deleted
-every code on one of them, so it is not something to explore against a door. Locking and unlocking a real door is behind
-``--allow-state-change``, which restores the state it found.
+every code on one of them, so it is not something to explore against a door.
 
 Usage::
 
@@ -61,6 +60,7 @@ from pyschlage.aio import AiohttpTransport, Schlage, Setting, Transport
 from pyschlage.aio.lock import Lock
 from pyschlage.auth import Auth
 from pyschlage.ble import backend, crypto, framing, session, uweave
+from pyschlage.exceptions import BleSessionError
 
 # Reads that change nothing, as (label, trait, attribute).
 _IDENTITY_READS = (
@@ -1171,7 +1171,7 @@ async def main() -> int:
             try:
                 sat_bytes = crypto.decode_token(lock._sat)
                 cat_bytes = crypto.decode_token(lock._cat)
-            except ValueError as ex:
+            except BleSessionError as ex:
                 raise RuntimeError(
                     f"a token is not hex, so the encoding is wrong: {ex}"
                 ) from ex

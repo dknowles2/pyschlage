@@ -5,9 +5,8 @@ method within it, and either params or a result. A failure carries an error
 map instead of a result.
 
 Only the calls ``PROTOCOL.md`` documents precisely are built here. Where it
-records a call's existence but not its params -- the lock-state read, most of
-the commissioning and firmware operations -- there is no builder, since one
-would be a guess.
+records a call's existence but not its params -- most of the commissioning and
+firmware operations -- there is no builder, since one would be a guess.
 """
 
 from __future__ import annotations
@@ -305,9 +304,13 @@ def decode_response(record: bytes) -> Any:
 
     :param record: The decoded, decrypted CBOR record.
     :type record: bytes
-    :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
+    :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure,
+        or when the record is not a response.
     """
-    response = cbor2.loads(record)
+    try:
+        response = cbor2.loads(record)
+    except cbor2.CBORDecodeError as ex:
+        raise UWeaveError(f"response is not valid CBOR: {ex}") from ex
     if not isinstance(response, dict):
         raise UWeaveError(f"response is not a map: {type(response).__name__}")
     if ERROR in response:

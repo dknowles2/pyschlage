@@ -43,8 +43,8 @@ class TestDecodeToken:
         assert crypto.decode_token(b"\xca\xfe") == b"\xca\xfe"
 
     def test_rejects_what_is_not_hex(self) -> None:
-        with pytest.raises(ValueError):
-            crypto.decode_token("not hex")
+        with pytest.raises(BleSessionError, match="not hex"):
+            crypto.decode_token("zz")
 
 
 class TestMacaroon:
@@ -92,6 +92,23 @@ class TestMacaroon:
         bad = cbor2.dumps([b"\x01"]) + cbor2.dumps("not bytes")
         with pytest.raises(BleSessionError, match="expected bytes"):
             crypto.Macaroon.decode(bad)
+
+    def test_unwraps_only_once(self) -> None:
+        macaroon = crypto.Macaroon(caveats=[b"\x01"], tag=SAT_TAG)
+        twice = cbor2.dumps(cbor2.dumps(macaroon.encode()))
+        with pytest.raises(BleSessionError, match="starts with bytes"):
+            crypto.Macaroon.decode(twice)
+
+    @pytest.mark.parametrize(
+        "data", [b"", b"\x58", cbor2.dumps(b""), cbor2.dumps([b"\x01"])]
+    )
+    def test_rejects_truncated_cbor(self, data: bytes) -> None:
+        with pytest.raises(BleSessionError, match="not valid CBOR"):
+            crypto.Macaroon.decode(data)
+
+    def test_repr_leaves_out_the_tag(self) -> None:
+        macaroon = crypto.Macaroon(caveats=[], tag=b"hunter2")
+        assert "hunter2" not in repr(macaroon)
 
 
 class TestSessionTag:
@@ -204,11 +221,11 @@ class TestRecordCipher:
     def test_decrypt_verifies_the_tag(self) -> None:
         sealed = bytearray(self.cipher().encrypt(b"payload"))
         sealed[-1] ^= 0xFF
-        with pytest.raises(ValueError):
+        with pytest.raises(BleSessionError, match="did not verify"):
             self.cipher().decrypt(bytes(sealed))
 
     def test_decrypt_rejects_a_short_record(self) -> None:
-        with pytest.raises(ValueError, match="shorter than"):
+        with pytest.raises(BleSessionError, match="shorter than"):
             self.cipher().decrypt(bytes(crypto.MAC_LEN - 1))
 
     def test_has_no_way_to_restart_the_counters(self) -> None:
@@ -218,5 +235,5 @@ class TestRecordCipher:
     def test_counter_overflow_is_refused(self) -> None:
         cipher = self.cipher()
         cipher._counters[crypto.APP_TO_LOCK] = 0x100
-        with pytest.raises(ValueError, match="overflowed"):
+        with pytest.raises(BleSessionError, match="overflowed"):
             cipher.encrypt(b"a")

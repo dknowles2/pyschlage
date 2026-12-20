@@ -20,6 +20,7 @@ nothing prepends a second one.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from hmac import compare_digest
 import secrets
@@ -32,9 +33,8 @@ from . import crypto, framing, uweave
 CatMinter = Callable[[str], Awaitable[str | bytes]]
 """Mints a fresh Cloud Access Token, given the hex value the lock asked about.
 
-:class:`pyschlage.aio.Schlage`'s transport can do this with
-:func:`pyschlage.request.mint_cat`, whose response carries the new token as
-hex. Returning that string is enough; bytes are accepted too.
+:meth:`pyschlage.aio.Schlage.mint_cat` is one, once the lock is bound to it. It
+returns the token as hex; bytes are accepted too.
 """
 
 # What the app writes ahead of its nonce: the oldest and newest protocol
@@ -106,7 +106,8 @@ def parse_connection_response(response: bytes) -> tuple[int, bytes]:
         random nonce. The flag is 0 under protocol version 1, which has none.
     :rtype: tuple[int, bytes]
     :raise pyschlage.exceptions.BleSessionError: When the reply is too short to
-        hold a nonce, or names a protocol version this does not speak.
+        hold a nonce, holds one of the wrong length, or names a protocol
+        version this does not speak.
     """
     too_short = BleSessionError(
         f"connection response is {len(response)} bytes, too short to hold a nonce"
@@ -121,13 +122,26 @@ def parse_connection_response(response: bytes) -> tuple[int, bytes]:
         flag, nonce = (body[0] if body else 0), body[1:]
     else:
         raise BleSessionError(f"the lock chose unknown protocol version {version}")
-    if not nonce:
+    if len(nonce) < crypto.RANDOM_LEN:
         raise too_short
+    if len(nonce) > crypto.RANDOM_LEN:
+        raise BleSessionError(
+            f"the lock's nonce is {len(nonce)} bytes, expected {crypto.RANDOM_LEN}"
+        )
     return flag, nonce
 
 
 class Session:
-    """A uWeave session with a lock."""
+    """A uWeave session with a lock.
+
+    Calls may be made concurrently; they take turns, since a lock answers in
+    order and its replies name nothing that would pair them with a request.
+
+    A call that is cancelled, times out or cannot be decrypted closes the
+    session. Its reply may still be on the way, and the next call would take it
+    for its own. Recovery is a new connection and a new session. A failure the
+    lock itself reports leaves the session open.
+    """
 
     def __init__(
         self, channel: RecordChannel, mint_cat: CatMinter | None = None
@@ -144,6 +158,7 @@ class Session:
         self._channel = channel
         self._mint_cat = mint_cat
         self._cipher: crypto.RecordCipher | None = None
+        self._turn = asyncio.Lock()
 
     @property
     def is_open(self) -> bool:
@@ -168,10 +183,22 @@ class Session:
         :param auth_mode: Where the tokens came from.
         :type auth_mode: pyschlage.ble.AuthMode
         :raise pyschlage.exceptions.BleSessionError: When the lock's reply does
-            not verify, or when it asks for a CAT that cannot be minted.
+            not verify, when a token is malformed, or when the lock asks for a
+            CAT that cannot be minted.
         :raise pyschlage.exceptions.UWeaveError: When the lock rejects the
             authorization.
         """
+        async with self._turn:
+            self._cipher = None
+            cipher = await self._handshake(sat, cat, auth_mode)
+            # Only now, so that a session the lock did not authorize is never
+            # taken for an open one.
+            self._cipher = cipher
+
+    async def _handshake(
+        self, sat: str | bytes, cat: str | bytes, auth_mode: uweave.AuthMode
+    ) -> crypto.RecordCipher:
+        """Runs the handshake and returns the cipher of the session it opened."""
         sat_bytes = crypto.decode_token(sat)
         cat_bytes = crypto.decode_token(cat)
 
@@ -203,8 +230,11 @@ class Session:
         session_key, session_id = crypto.derive_session(
             client_random, server_random, sat_tag
         )
-        self._cipher = crypto.RecordCipher(session_key, session_id)
-        await self.call(uweave.authorize_cat(cat_bytes, auth_mode))
+        cipher = crypto.RecordCipher(session_key, session_id)
+        uweave.decode_response(
+            await self._round_trip(cipher, uweave.authorize_cat(cat_bytes, auth_mode))
+        )
+        return cipher
 
     async def call(self, record: bytes) -> Any:
         """Sends a record and returns the payload of the lock's reply.
@@ -223,7 +253,7 @@ class Session:
         :param record: The plaintext CBOR record to send.
         :type record: bytes
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open.
+            open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
@@ -239,11 +269,25 @@ class Session:
         payload is not nested a second time under
         :data:`pyschlage.ble.uweave.RESULT`.
         """
-        if self._cipher is None:
-            raise BleSessionError("the session is not open")
-        await self._channel.write(self._cipher.encrypt(record))
-        reply = self._cipher.decrypt(await self._channel.read())
+        async with self._turn:
+            if self._cipher is None:
+                raise BleSessionError("the session is not open")
+            try:
+                reply = await self._round_trip(self._cipher, record)
+            except BaseException:
+                # Cancellation included. Either the counters no longer agree or
+                # a reply is still owed, and nothing can tell which.
+                self._cipher = None
+                raise
         return uweave.decode_response(reply)
+
+    async def _round_trip(self, cipher: crypto.RecordCipher, record: bytes) -> bytes:
+        """Encrypts and sends a record, and returns the decrypted reply.
+
+        The caller must hold the turn.
+        """
+        await self._channel.write(cipher.encrypt(record))
+        return cipher.decrypt(await self._channel.read())
 
     async def read_lock_state(self) -> Any:
         """Reads the lock's current state.
@@ -251,7 +295,7 @@ class Session:
         :return: The lock-state report, keyed by the ``REPORT_*`` constants in
             :mod:`pyschlage.ble.uweave`.
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open.
+            open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure, or when its reply is not shaped like a lock-state reply.
         """
@@ -265,7 +309,7 @@ class Session:
         :param user_id: The account making the change, which the lock records.
         :type user_id: str
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open.
+            open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
@@ -285,7 +329,7 @@ class Session:
         :param user_id: The account making the change, which the lock records.
         :type user_id: str
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open.
+            open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
@@ -306,7 +350,7 @@ class Session:
             :data:`pyschlage.ble.uweave.METHOD_2` instead.
         :type method_id: int
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open.
+            open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
