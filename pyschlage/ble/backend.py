@@ -219,7 +219,13 @@ class BleBackend:
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
         """
         report = await self._session.set_locked(locked, self._user_id)
-        return merge_lock_state(lock, report)
+        snapshot = merge_lock_state(lock, report)
+        if isinstance(report, dict) and uweave.REPORT_LOCK_STATE in report:
+            return snapshot
+
+        # A Sense BE479 can acknowledge the command without reporting the
+        # bolt position. Neither pre-command flag describes the result.
+        return await self.get_state(replace(snapshot, is_locked=None, is_jammed=None))
 
     async def get_state(self, lock: Lock) -> Lock:
         """Reads the lock's current state over the radio.

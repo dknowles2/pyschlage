@@ -277,6 +277,29 @@ class TestBleBackend:
         assert params[1] == uweave.LOCK_STATE_WRITE
 
     @pytest.mark.parametrize(
+        ("report", "expected"),
+        [
+            ({0: LockState.UNLOCKED}, False),
+            ({0: LockState.LOCKED}, True),
+            ({0: LockState.UNKNOWN}, None),
+            ({}, None),
+        ],
+    )
+    async def test_unlock_ack_without_bolt_position(
+        self, wifi_lock_snapshot: Lock, report: dict[int, int], expected: bool | None
+    ) -> None:
+        ble, lock = await self.opened()
+        start = replace(wifi_lock_snapshot, is_locked=True, is_jammed=True)
+        lock.replies_with_envelope(
+            {1: 8, 2: uweave.METHOD_SET, 17: {17: {}}},
+            {1: 6, 2: 3, 17: {1: {0: {0: {1: report}}}}},
+        )
+        got = await ble.set_locked(start, False)
+        assert got.is_locked is expected
+        assert got.is_jammed is (None if expected is None else False)
+        assert [cbor2.loads(msg) for msg in lock.plaintexts[2:]] == [{1: 6, 2: 3}]
+
+    @pytest.mark.parametrize(
         ("setting", "value", "attribute", "field", "want"),
         [
             (Setting.BEEPER_ENABLED, 0, 2, "beeper_enabled", False),
