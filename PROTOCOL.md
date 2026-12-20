@@ -300,7 +300,7 @@ exposes them. `Lock` reads every one of these from `attributes` except
 | `bleFirmwareVersion` | str | `ble_firmware_version` |
 | `CAT` | str | `_cat` |
 | `SAT` | str | `_sat` |
-| `deviceUid` | str | — |
+| `deviceUid` | str | `device_uid` |
 | `doorState` | `DoorState` enum | `door_state` |
 | `dualDoorComm` | object | — |
 | `keypadFirmwareVersion` | str | `keypad_firmware_version` |
