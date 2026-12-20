@@ -23,7 +23,7 @@ from pyschlage.device import (
     LockState,
     OperatingMode,
 )
-from pyschlage.exceptions import BleSessionError
+from pyschlage.exceptions import BleSessionError, UWeaveError
 
 from .test_session import CAT, USER_ID, FakeLock, sat
 
@@ -357,6 +357,19 @@ class TestBleBackend:
         assert got.name == start.name
         assert got.users == start.users
         assert cbor2.loads(lock.plaintexts[1]) == {1: 6, 2: 3}
+
+    async def test_a_failed_command_is_not_taken_for_success(
+        self, wifi_lock_snapshot: Lock
+    ) -> None:
+        # The envelope carries no error: the lock took the request and then
+        # could not do it.
+        ble, lock = await self.opened()
+        failed = {2: 7, 17: {4: 2, 18: {4: 5}}}
+        lock.replies_with_envelope(failed, failed)
+        with pytest.raises(UWeaveError, match="command error 5"):
+            await ble.set_setting(wifi_lock_snapshot, Setting.BEEPER_ENABLED, 1)
+        with pytest.raises(UWeaveError, match="command error 5"):
+            await ble.set_locked(wifi_lock_snapshot, True)
 
     def test_every_setting_has_a_ble_attribute(self) -> None:
         assert set(backend._BLE_ATTRIBUTES) == set(Setting)

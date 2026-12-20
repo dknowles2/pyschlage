@@ -1,6 +1,7 @@
 """Tests for the uWeave RPC envelope."""
 
 import re
+from typing import Any
 from uuid import UUID
 
 import cbor2
@@ -85,6 +86,28 @@ class TestDecodeResponse:
     def test_raises_when_the_response_is_not_a_map(self) -> None:
         with pytest.raises(UWeaveError, match="not a map"):
             uweave.decode_response(cbor2.dumps([1, 2, 3]))
+
+
+class TestCommandResult:
+    @pytest.mark.parametrize("command", [{17: "x"}, {4: 0, 17: "x"}])
+    def test_returns_what_a_finished_command_produced(self, command: Any) -> None:
+        assert uweave.command_result(command) == "x"
+
+    @pytest.mark.parametrize("result", [None, 95, {}, {12: 1}])
+    def test_passes_through_what_is_not_a_command(self, result: Any) -> None:
+        assert uweave.command_result(result) == result
+
+    @pytest.mark.parametrize("command", [{4: 2, 18: {4: 5}}, {18: {4: 5}}])
+    def test_raises_on_a_failed_command(self, command: Any) -> None:
+        with pytest.raises(UWeaveError, match="command error 5") as caught:
+            uweave.command_result(command)
+        assert caught.value.code == 5
+
+    @pytest.mark.parametrize("state", [1, 2, 3, 4])
+    def test_raises_on_any_state_but_done(self, state: int) -> None:
+        with pytest.raises(UWeaveError, match=f"state {state}") as caught:
+            uweave.command_result({4: state})
+        assert caught.value.code is None
 
 
 class TestAuthorizeCat:

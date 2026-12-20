@@ -237,10 +237,11 @@ class Session:
         return cipher
 
     async def call(self, record: bytes) -> Any:
-        """Sends a record and returns the payload of the lock's reply.
+        """Sends a trait call and returns the payload of the lock's reply.
 
         Every trait reply nests its payload one level inside the envelope's
-        result, writes as well as reads, so this unwraps it.
+        result, writes as well as reads, so this unwraps it, checking on the
+        way that the command it describes succeeded.
 
         The test for that nesting is "key 17 is present", which is ambiguous in
         general: :data:`pyschlage.ble.uweave.RESULT` and
@@ -257,10 +258,7 @@ class Session:
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
-        result = await self._exchange(record)
-        if isinstance(result, dict) and uweave.RESULT in result:
-            return result[uweave.RESULT]
-        return result
+        return uweave.command_result(await self._exchange(record))
 
     async def _exchange(self, record: bytes) -> Any:
         """Sends a record and returns the result of the reply's envelope.

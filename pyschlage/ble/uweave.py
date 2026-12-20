@@ -53,6 +53,18 @@ see :meth:`pyschlage.ble.session.Session.call` for why it is safe for the
 replies this library reads.
 """
 
+COMMAND_STATE = 4
+"""Key of a command's state, inside the result of an :data:`API_TRAIT` call."""
+
+COMMAND_DONE = 0
+"""The :data:`COMMAND_STATE` of a command that ran and succeeded.
+
+libuweave's others are 1 in progress, 2 error, 3 queued and 4 cancelled.
+"""
+
+COMMAND_ERROR = 18
+"""Key of a failed command's error map, beside :data:`COMMAND_STATE`."""
+
 API_AUTHORIZATION = 5
 """API that authorizes a session with a CAT."""
 
@@ -314,10 +326,42 @@ def decode_response(record: bytes) -> Any:
     if not isinstance(response, dict):
         raise UWeaveError(f"response is not a map: {type(response).__name__}")
     if ERROR in response:
-        error = response[ERROR]
-        code = error.get(ERROR_CODE) if isinstance(error, dict) else None
+        code = _error_code(response[ERROR])
         raise UWeaveError(f"lock reported error {code}", code=code)
     return response.get(RESULT)
+
+
+def _error_code(error: Any) -> Any:
+    """Returns the code in an error map, or None if it holds none."""
+    return error.get(ERROR_CODE) if isinstance(error, dict) else None
+
+
+def command_result(result: Any) -> Any:
+    """Returns what a trait call produced, from the result of its envelope.
+
+    That result is itself an object with a state. A lock can accept a request,
+    so that the envelope carries no error, and report in here that the command
+    failed or has not finished.
+
+    No lock has been seen to do so: this follows libuweave. A result with no
+    state is taken as done, and one that is not shaped like a command at all is
+    returned as it came.
+
+    :param result: The envelope's result, as :func:`decode_response` returns
+        it for an :data:`API_TRAIT` call.
+    :rtype: Any
+    :raise pyschlage.exceptions.UWeaveError: When the command failed or is not
+        done.
+    """
+    if not isinstance(result, dict):
+        return result
+    if COMMAND_ERROR in result:
+        code = _error_code(result[COMMAND_ERROR])
+        raise UWeaveError(f"lock reported command error {code}", code=code)
+    state = result.get(COMMAND_STATE, COMMAND_DONE)
+    if state != COMMAND_DONE:
+        raise UWeaveError(f"lock did not complete the command: state {state}")
+    return result.get(RESULT, result)
 
 
 def read_lock_state() -> bytes:

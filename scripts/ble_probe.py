@@ -670,7 +670,7 @@ async def try_minted_cat(
         key, session_id = crypto.derive_session(client_random, server_random, sat_tag)
         sess = session.Session(channel)
         sess._cipher = crypto.RecordCipher(key, session_id)
-        await sess.call(uweave.authorize_cat(minted))
+        await sess._exchange(uweave.authorize_cat(minted))
         reached = "an authorized session"
         log("  the lock accepted it")
         model = await sess.read_trait(uweave.TRAIT_LOCK_DATA, uweave.MODEL_NAME)
