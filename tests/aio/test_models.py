@@ -28,8 +28,10 @@ class TestLock:
         assert lock.beeper_enabled
         assert lock.lock_and_leave_enabled
         assert lock.mac_address == "AA:BB:CC:00:11:22"
-        assert lock._cat == "01234"
-        assert lock._sat == "98765"
+        assert lock.cat == "01234"
+        assert lock.sat == "98765"
+        assert "01234" not in repr(lock)
+        assert "98765" not in repr(lock)
         assert set(lock.users) == {"user-uuid", "foo-bar-uuid"}
 
     def test_sat_falls_back_to_the_top_level(

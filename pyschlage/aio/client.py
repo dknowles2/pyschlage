@@ -183,6 +183,27 @@ class Schlage:
         resp = await self._transport.send(request.get_users())
         return [User.from_json(user_json) for user_json in resp]
 
+    async def mint_cat(self, lock: Lock | str, value: str) -> str:
+        """Mints a fresh Cloud Access Token for a Bluetooth LE session.
+
+        A lock may ask for one while a session is being opened. Bind the lock
+        to this and pass the result to :func:`pyschlage.ble.connect`, which
+        supplies the value::
+
+            mint_cat=functools.partial(schlage.mint_cat, lock)
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :param value: What the lock asked about, as hex.
+        :type value: str
+        :return: The token, as hex. This is a secret.
+        :rtype: str
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        resp = await self._transport.send(request.mint_cat(_device_id(lock), value))
+        return str(resp["CAT"])
+
     # -- Lock state and settings -------------------------------------------
 
     async def set_locked(self, lock: Lock, locked: bool) -> Lock:

@@ -94,12 +94,19 @@ password=hunter2
 ```
 
 ```python
+from functools import partial
+
 import pyschlage.ble
 
-# The lock's session tokens come from the cloud service, as hex.
+# `schlage` and `lock` come from `pyschlage.aio`, as above. The lock's session
+# tokens come from the cloud service; treat them as secrets.
 device = await pyschlage.ble.find_lock(lock)
 async with pyschlage.ble.connect(
-    device, sat=sat, cat=cat, user_id=schlage.user_id
+    device,
+    sat=lock.sat,
+    cat=lock.cat,
+    user_id=schlage.user_id,
+    mint_cat=partial(schlage.mint_cat, lock),
 ) as ble:
     locked = await ble.set_locked(lock, True)
 ```

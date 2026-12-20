@@ -184,6 +184,24 @@ class Lock:
         return cls(_json=json, **lock_fields(cast(payload.LockJson, json)))
 
     @property
+    def sat(self) -> str:
+        """The SAT that :func:`pyschlage.ble.connect` needs, as hex.
+
+        This is a secret: with :attr:`cat` it lets anyone in Bluetooth range
+        operate the lock. It is empty if the service reports none.
+        """
+        return self._sat
+
+    @property
+    def cat(self) -> str:
+        """The Cloud Access Token that :func:`pyschlage.ble.connect` needs, as hex.
+
+        This is a secret, like :attr:`sat`. It is empty if the service reports
+        none.
+        """
+        return self._cat
+
+    @property
     def is_wifi_lock(self) -> bool:
         """Whether this lock talks to the cloud service directly over WiFi.
 

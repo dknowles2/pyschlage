@@ -220,15 +220,25 @@ known of the protocol.
 :func:`pyschlage.ble.connect` connects to it, runs the session handshake and
 yields a :class:`BleBackend <pyschlage.ble.BleBackend>`, which is a
 :class:`LockBackend <pyschlage.aio.LockBackend>` like any other. It needs the
-lock's ``SAT`` and ``CAT`` tokens, which come from the cloud service as hex.
+lock's session tokens, which come from the cloud service as
+:attr:`Lock.sat <pyschlage.aio.Lock.sat>` and
+:attr:`Lock.cat <pyschlage.aio.Lock.cat>`. Treat both as secrets. A lock may
+also ask for a freshly minted token, which
+:meth:`Schlage.mint_cat <pyschlage.aio.Schlage.mint_cat>` supplies.
 
 .. code-block:: python
+
+    from functools import partial
 
     import pyschlage.ble
 
     device = await pyschlage.ble.find_lock(lock)
     async with pyschlage.ble.connect(
-        device, sat=sat, cat=cat, user_id=schlage.user_id
+        device,
+        sat=lock.sat,
+        cat=lock.cat,
+        user_id=schlage.user_id,
+        mint_cat=partial(schlage.mint_cat, lock),
     ) as ble:
         locked = await ble.set_locked(lock, True)
 
