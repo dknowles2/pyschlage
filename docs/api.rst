@@ -95,6 +95,10 @@ to ``UNKNOWN``.
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.device.LockState
+   :members:
+   :undoc-members:
+
 .. autoclass:: pyschlage.device.DoorState
    :members:
    :undoc-members:
@@ -157,6 +161,25 @@ caller can cheaply tell whether anything changed.
    :members:
    :undoc-members:
 
+Lock writes go through a :class:`LockBackend <pyschlage.aio.LockBackend>`,
+which is how the library reaches a lock to change it. The cloud service is one
+way; a direct Bluetooth LE connection will be another. Both take and return
+snapshots, so a caller cannot tell from the result which way it went. Only the
+operations every backend can carry out live there — access codes, logs, users
+and notifications are cloud-only and stay on
+:class:`Schlage <pyschlage.aio.Schlage>`.
+
+.. autoclass:: pyschlage.aio.LockBackend
+   :members:
+
+.. autoclass:: pyschlage.aio.CloudBackend
+   :members:
+   :special-members: __init__
+
+.. autoclass:: pyschlage.aio.Setting
+   :members:
+   :undoc-members:
+
 The network seam is a :class:`Transport <pyschlage.aio.Transport>`. Supply an
 implementation of it to :meth:`Schlage.from_transport
 <pyschlage.aio.Schlage.from_transport>` to reach the service some other way,
@@ -166,6 +189,86 @@ or to stub out HTTP entirely in tests.
    :members:
 
 .. autoclass:: pyschlage.aio.AiohttpTransport
+   :members:
+   :special-members: __init__
+
+
+Bluetooth LE
+------------
+
+.. note::
+
+   Exercised against a BE489WB and a BE499WB2: discovery, the session
+   handshake, trait and settings reads, the lock-state read, and moving the
+   bolt in both directions. Three things are not covered. A lock asking for a
+   freshly minted Cloud Access Token has never been seen, so that branch has
+   run only as far as a lock refusing a token it did not ask for. Access codes
+   are deliberately not implemented over Bluetooth and stay the cloud
+   service's business. And a lock will not always grant a fresh connection
+   immediately after an authorized session, so a caller that reconnects at
+   once should expect to retry.
+
+Locks speak Google's uWeave over Bluetooth LE: CBOR-encoded RPC records over
+two GATT characteristics, inside an AES-EAX session authorized by macaroons
+the cloud service issues. ``PROTOCOL.md`` in the repository documents what is
+known of the protocol.
+
+.. automodule:: pyschlage.ble
+   :no-members:
+
+:func:`pyschlage.ble.find_lock` scans for a lock and
+:func:`pyschlage.ble.connect` connects to it, runs the session handshake and
+yields a :class:`BleBackend <pyschlage.ble.BleBackend>`, which is a
+:class:`LockBackend <pyschlage.aio.LockBackend>` like any other. It needs the
+lock's session tokens, which come from the cloud service as
+:attr:`Lock.sat <pyschlage.aio.Lock.sat>` and
+:attr:`Lock.cat <pyschlage.aio.Lock.cat>`. Treat both as secrets. A lock may
+also ask for a freshly minted token, which
+:meth:`Schlage.mint_cat <pyschlage.aio.Schlage.mint_cat>` supplies.
+
+.. code-block:: python
+
+    from functools import partial
+
+    import pyschlage.ble
+
+    device = await pyschlage.ble.find_lock(lock)
+    if device is None:
+        raise RuntimeError("Lock not found. Is it awake and in range?")
+    async with pyschlage.ble.connect(
+        device,
+        sat=lock.sat,
+        cat=lock.cat,
+        user_id=schlage.user_id,
+        mint_cat=partial(schlage.mint_cat, lock),
+    ) as ble:
+        locked = await ble.set_locked(lock, True)
+
+.. autofunction:: pyschlage.ble.connect
+
+.. autoclass:: pyschlage.ble.AuthMode
+   :members:
+   :undoc-members:
+
+.. autofunction:: pyschlage.ble.find_lock
+
+.. autofunction:: pyschlage.ble.discover
+
+.. autofunction:: pyschlage.ble.matches
+
+.. autofunction:: pyschlage.ble.advertised_mac
+
+.. autofunction:: pyschlage.ble.advertised_name
+
+.. autoclass:: pyschlage.ble.BleBackend
+   :members:
+   :special-members: __init__
+
+.. autoclass:: pyschlage.ble.Session
+   :members:
+   :special-members: __init__
+
+.. autoclass:: pyschlage.ble.GattChannel
    :members:
    :special-members: __init__
 

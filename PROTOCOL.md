@@ -299,8 +299,8 @@ exposes them. `Lock` reads every one of these from `attributes` except
 | `beeperEnabled` | int (bool) | `beeper_enabled` |
 | `bleFirmwareVersion` | str | `ble_firmware_version` |
 | `CAT` | str | `_cat` |
-| `SAT` | str | — |
-| `deviceUid` | str | — |
+| `SAT` | str | `_sat` |
+| `deviceUid` | str | `device_uid` |
 | `doorState` | `DoorState` enum | `door_state` |
 | `dualDoorComm` | object | — |
 | `keypadFirmwareVersion` | str | `keypad_firmware_version` |
@@ -1056,7 +1056,8 @@ the flag, `response[4]`, in `checkNZRV` ("check non-zero random value").
 **Check the version before using those offsets.** A version 1 reply has no
 flag, in both libuweave and schlage-uweave, so `server_random` is
 `response[4:]`. Reading one at the version 2 offsets takes the first random
-byte as a flag and leaves an 11-byte random.
+byte as a flag and leaves an 11-byte random. Which version a BE459 or a BE479
+chooses when offered both is untested.
 
 It follows that a client offering only version 1 might never see the flag,
 and so never need the fresh CAT described below. That is an inference, and
@@ -1196,7 +1197,8 @@ CBOR map {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: <cat_bytes>}}
 ```
 
 In libuweave, param `0` is the auth mode (`1` pairing, `2` token), `1` is a
-deprecated role and `2` is the token itself.
+deprecated role and `2` is the token itself. For tokens a lock issued itself
+when paired locally, schlage-uweave sends mode `1` and leaves out param `1`.
 
 After this the session is usable and operation-specific RPCs follow.
 
