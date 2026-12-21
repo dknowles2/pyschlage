@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from .. import payload
@@ -21,6 +21,7 @@ from ..lock import (
     is_keypad_disabled,
     lock_diagnostics,
     lock_fields,
+    preserve_lock_state_metadata,
 )
 from ..log import LockLog
 from ..user import User
@@ -98,6 +99,15 @@ class Lock:
     mac_address: str | None = None
     """The MAC address for the lock or None if lock is unavailable."""
 
+    device_uid: str | None = None
+    """The address of the lock's Bluetooth radio, as bare hex.
+
+    Reported only by locks whose Bluetooth address differs from
+    :attr:`mac_address`, which is the Encode Plus family; an Encode reports no
+    ``deviceUid`` at all. Where both are present, this is the one a Bluetooth
+    scan sees, and it comes without the separators :attr:`mac_address` has.
+    """
+
     ble_firmware_version: str | None = None
     """The firmware version of the lock's Bluetooth radio."""
 
@@ -117,7 +127,16 @@ class Lock:
     """The manufacturer name reported by the lock."""
 
     access_code_length: int | None = None
-    """The number of digits in this lock's access codes."""
+    """The number of digits in this lock's access codes, or None if unreported.
+
+    Non-positive sentinel values reported by the cloud API (``0`` and ``-1``)
+    are mapped to ``None``. The cloud attribute may be unreported (``None``)
+    even when the lock has a configured code length: a BE489WB and a BE499WB2
+    both report ``0`` to the cloud while answering 4 to the same question asked
+    over Bluetooth, which is the read the Schlage app itself trusts. See
+    :attr:`supported_features` (``variable_length_access_codes``) to check
+    whether the lock accepts variable-length (4 to 8 digit) codes.
+    """
 
     max_user_codes: int | None = None
     """The maximum number of access codes this lock can store."""
@@ -152,6 +171,8 @@ class Lock:
 
     _cat: str = field(default="", repr=False, compare=False)
 
+    _sat: str = field(default="", repr=False, compare=False)
+
     _json: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
@@ -163,6 +184,24 @@ class Lock:
         return cls(_json=json, **lock_fields(cast(payload.LockJson, json)))
 
     @property
+    def sat(self) -> str:
+        """The SAT that :func:`pyschlage.ble.connect` needs, as hex.
+
+        This is a secret: with :attr:`cat` it lets anyone in Bluetooth range
+        operate the lock. It is empty if the service reports none.
+        """
+        return self._sat
+
+    @property
+    def cat(self) -> str:
+        """The Cloud Access Token that :func:`pyschlage.ble.connect` needs, as hex.
+
+        This is a secret, like :attr:`sat`. It is empty if the service reports
+        none.
+        """
+        return self._cat
+
+    @property
     def is_wifi_lock(self) -> bool:
         """Whether this lock talks to the cloud service directly over WiFi.
 
@@ -170,6 +209,25 @@ class Lock:
         a different write path.
         """
         return any(self.device_type.startswith(p) for p in WIFI_DEVICE_TYPES)
+
+    def refreshed(self, json: dict[str, Any]) -> Lock:
+        """Returns the snapshot that replaces this one after a fetch or write.
+
+        Who last changed the lock survives a service poll here, as it does
+        when a synchronous :class:`pyschlage.lock.Lock` refreshes itself.
+
+        :param json: The lock's JSON, as the service returned it.
+        :type json: dict
+        :rtype: pyschlage.aio.Lock
+        :meta private:
+        """
+        fresh = Lock.from_json(json)
+        return replace(
+            fresh,
+            lock_state_metadata=preserve_lock_state_metadata(
+                self.lock_state_metadata, fresh.lock_state_metadata
+            ),
+        )
 
     def auto_lock_times(self) -> tuple[int, ...]:
         """Returns the auto-lock delays this lock supports, in seconds.

@@ -70,6 +70,49 @@ async with pyschlage.aio.connect("username", "password") as schlage:
     await schlage.delete_access_code(guest)
 ```
 
+### Bluetooth LE (experimental)
+
+Locks also speak a Bluetooth LE protocol, which `pyschlage[ble]` implements.
+It works against real locks: a BE489WB and a BE499WB2 each ran the whole
+protocol, including locking the bolt and writing a setting. `PROTOCOL.md`
+records the protocol.
+
+If you have a lock, `scripts/ble_probe.py` walks the protocol a stage at a
+time and says which stage breaks. It is read-only unless you pass
+`--allow-state-change`.
+
+```sh
+uv run python scripts/ble_probe.py --list
+uv run python scripts/ble_probe.py --device-id <id>
+```
+
+It reads credentials from `~/.schlage`:
+
+```
+username=someone@example.com
+password=hunter2
+```
+
+```python
+from functools import partial
+
+import pyschlage.ble
+
+# `schlage` and `lock` come from `pyschlage.aio`, as above. The lock's session
+# tokens come from the cloud service; treat them as secrets.
+device = await pyschlage.ble.find_lock(lock)
+if device is None:
+    raise RuntimeError("Lock not found. Is it awake and in range?")
+async with pyschlage.ble.connect(
+    device,
+    sat=lock.sat,
+    cat=lock.cat,
+    user_id=schlage.user_id,
+    mint_cat=partial(schlage.mint_cat, lock),
+) as ble:
+    locked = await ble.set_locked(lock, True)
+```
+
 ### Reading activity logs
 
 ```python

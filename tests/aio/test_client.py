@@ -307,6 +307,17 @@ class TestLocks:
         assert transport.request == request.get_users()
 
 
+class TestMintCat:
+    async def test_mint_cat(
+        self, schlage: Schlage, transport: FakeTransport, wifi_lock_snapshot: Lock
+    ) -> None:
+        transport.returns({"CAT": "cafe"})
+        assert await schlage.mint_cat(wifi_lock_snapshot, "0a1b2c") == "cafe"
+        assert transport.request == request.mint_cat(
+            wifi_lock_snapshot.device_id, "0a1b2c"
+        )
+
+
 class TestLockState:
     async def test_set_locked_wifi(
         self,

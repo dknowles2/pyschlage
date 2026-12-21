@@ -19,6 +19,7 @@ from .device import (
     Device,
     DeviceType,
     DoorState,
+    LockState,
     OperatingMode,
 )
 from .exceptions import NotAuthenticatedError, UnknownError
@@ -63,25 +64,12 @@ _ACCESS_CODE_LIMIT_BY_DEVICE_TYPE: dict[DeviceType, int] = {
     DeviceType.SCHLAGE_SELENE_SECURE: 250,
 }
 
-# Values reported in the lockState attribute. Not all locks report all of
-# these: MOTOR_JAMMED, PASSAGE_MODE and DEADLOCKED are only reported by
-# newer models.
-_LOCK_STATE_UNLOCKED = 0
-_LOCK_STATE_LOCKED = 1
-_LOCK_STATE_JAMMED = 2
-_LOCK_STATE_MOTOR_JAMMED = 4
-_LOCK_STATE_PASSAGE_MODE = 5
-_LOCK_STATE_DEADLOCKED = 6
-
-_LOCKED_STATES = (_LOCK_STATE_LOCKED, _LOCK_STATE_DEADLOCKED)
-_UNLOCKED_STATES = (_LOCK_STATE_UNLOCKED, _LOCK_STATE_PASSAGE_MODE)
-_JAMMED_STATES = (_LOCK_STATE_JAMMED, _LOCK_STATE_MOTOR_JAMMED)
-
-
-def _parse_lock_state(lock_state: int | None) -> tuple[bool | None, bool | None]:
-    if lock_state in _LOCKED_STATES + _UNLOCKED_STATES + _JAMMED_STATES:
-        return lock_state in _LOCKED_STATES, lock_state in _JAMMED_STATES
-    return None, None
+# How the states reported in the lockState attribute map onto the two
+# booleans a lock exposes. A lock reporting anything else is treated as
+# unavailable rather than guessed at.
+_LOCKED_STATES = (LockState.LOCKED, LockState.DEADLOCKED)
+_UNLOCKED_STATES = (LockState.UNLOCKED, LockState.PASSAGE_MODE)
+_JAMMED_STATES = (LockState.JAMMED, LockState.MOTOR_JAMMED)
 
 
 @dataclass
@@ -204,6 +192,23 @@ _DIAGNOSTICS_ALLOWED = [
 ]
 
 
+def lock_state_booleans(lock_state: int | None) -> tuple[bool | None, bool | None]:
+    """Maps a reported :class:`pyschlage.device.LockState` onto two booleans.
+
+    A lock reporting a state outside the documented set is treated as
+    unavailable rather than guessed at, which is what the pair of Nones means.
+
+    :param lock_state: The state the lock reported, if any.
+    :type lock_state: int or None
+    :return: Whether the lock is locked, and whether it is jammed.
+    :rtype: tuple[bool or None, bool or None]
+    :meta private:
+    """
+    if lock_state not in _LOCKED_STATES + _UNLOCKED_STATES + _JAMMED_STATES:
+        return None, None
+    return lock_state in _LOCKED_STATES, lock_state in _JAMMED_STATES
+
+
 def lock_diagnostics(json: dict[str, Any]) -> dict[Any, Any]:
     """Returns a redacted copy of a lock's raw JSON, for diagnostics purposes.
 
@@ -240,6 +245,7 @@ class LockFields(TypedDict):
     wifi_firmware_version: str | None
     keypad_firmware_version: str | None
     mac_address: str | None
+    device_uid: str | None
     serial_number: str | None
     manufacturer_name: str | None
     access_code_length: int | None
@@ -252,6 +258,7 @@ class LockFields(TypedDict):
     supported_features: SupportedFeatures
     users: dict[str, User]
     _cat: str
+    _sat: str
 
 
 _E = TypeVar("_E", bound=IntEnum)
@@ -272,7 +279,7 @@ def lock_fields(json: payload.LockJson) -> LockFields:
     """
     attributes = json["attributes"]
 
-    is_locked, is_jammed = _parse_lock_state(attributes.get("lockState"))
+    is_locked, is_jammed = lock_state_booleans(attributes.get("lockState"))
 
     lock_state_metadata = None
     if "lockStateMetadata" in attributes:
@@ -314,6 +321,7 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "wifi_firmware_version": attributes.get("wifiFirmwareVersion"),
         "keypad_firmware_version": attributes.get("keypadFirmwareVersion"),
         "mac_address": attributes.get("macAddress"),
+        "device_uid": attributes.get("deviceUid"),
         "serial_number": attributes.get("serialNumber"),
         "manufacturer_name": attributes.get("manufacturerName"),
         "access_code_length": access_code_length,
@@ -327,6 +335,12 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "operating_mode": _enum_or_none(OperatingMode, attributes.get("opMode")),
         "supported_features": supported_features,
         "_cat": json.get("CAT", ""),
+        # The app reads the BLE session tokens out of the attributes map, while
+        # the same document also carries them at the top level. Prefer the
+        # app's source and fall back to the other. CAT above keeps its
+        # top-level read: the bridge command path depends on it, and nothing
+        # has shown the two copies to disagree.
+        "_sat": attributes.get("SAT", json.get("SAT", "")),
         "users": users,
     }
 
@@ -399,7 +413,7 @@ def lock_state_change_fields(resp_json: Any) -> LockStateChange:
     fields: LockStateChange = {}
     if "state" in result or "lockState" in result:
         raw_state = result["state"] if "state" in result else result["lockState"]
-        fields["is_locked"], fields["is_jammed"] = _parse_lock_state(raw_state)
+        fields["is_locked"], fields["is_jammed"] = lock_state_booleans(raw_state)
     if (battery_level := result.get("batteryLevel")) is not None:
         fields["battery_level"] = battery_level
     raw_alarm = (
@@ -537,6 +551,15 @@ class Lock(Device):
     mac_address: str | None = None
     """The MAC address for the lock or None if lock is unavailable."""
 
+    device_uid: str | None = None
+    """The address of the lock's Bluetooth radio, as bare hex.
+
+    Reported only by locks whose Bluetooth address differs from
+    :attr:`mac_address`, which is the Encode Plus family; an Encode reports no
+    ``deviceUid`` at all. Where both are present, this is the one a Bluetooth
+    scan sees, and it comes without the separators :attr:`mac_address` has.
+    """
+
     serial_number: str | None = None
     """The serial number of the lock."""
 
@@ -548,7 +571,9 @@ class Lock(Device):
 
     Non-positive sentinel values reported by the cloud API (``0`` and ``-1``)
     are mapped to ``None``. The cloud attribute may be unreported (``None``)
-    even when the lock has a configured code length; see
+    even when the lock has a configured code length: a BE489WB and a BE499WB2
+    both report ``0`` to the cloud while answering 4 to the same question asked
+    over Bluetooth, which is the read the Schlage app itself trusts. See
     :attr:`supported_features` (``variable_length_access_codes``) to check
     whether the lock accepts variable-length (4 to 8 digit) codes.
     """
@@ -588,6 +613,8 @@ class Lock(Device):
     """Access codes for this lock, keyed by their ID."""
 
     _cat: str = field(default="", repr=False)
+
+    _sat: str = field(default="", repr=False)
 
     _json: dict[Any, Any] = field(default_factory=dict, repr=False)
 

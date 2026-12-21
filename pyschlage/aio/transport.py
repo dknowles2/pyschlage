@@ -122,9 +122,10 @@ class AiohttpTransport:
         kwargs: dict[str, Any] = {}
         if self._timeout is not None:
             kwargs["timeout"] = self._timeout
+        base_url = request.base_url or self._base_url
         async with self._session.request(
             request.method,
-            f"{self._base_url}/{request.path.lstrip('/')}",
+            f"{base_url}/{request.path.lstrip('/')}",
             params=_stringify(request.params) if request.params else None,
             json=request.json,
             headers=headers,
