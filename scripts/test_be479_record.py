@@ -10,13 +10,14 @@ from unittest.mock import AsyncMock
 import be479_record as tool
 import pytest
 
-from pyschlage.ble import session
+from pyschlage.ble import crypto, session
 
 
 async def test_outbound_nonce_and_missing_reply() -> None:
     channel = AsyncMock(spec=session.RecordChannel)
     channel.read.side_effect = TimeoutError
-    owner = {"stage": "ready", "sat": "00", "cat": "00"}
+    sat = crypto.Macaroon(caveats=[], tag=bytes(16)).encode().hex()
+    owner = {"stage": "ready", "sat": sat, "cat": "00"}
     events: list[dict[str, object]] = []
     with pytest.raises(TimeoutError):
         await tool.read_state(tool.Recorder(channel, events), owner)
