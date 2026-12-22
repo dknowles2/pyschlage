@@ -414,6 +414,13 @@ class TestCall:
         assert await sess.read_lock_state() == report
         assert cbor2.loads(lock.plaintexts[1]) == {1: 6, 2: 3}
 
+    async def test_ownership_reply_must_match_the_request(self) -> None:
+        lock = FakeLock()
+        sess = await opened(lock)
+        lock.replies_with_envelope({1: 24, 2: 3, 17: {0: b"token"}})
+        with pytest.raises(UWeaveError, match="unexpected response ID"):
+            await sess.call(uweave.encode_request(24, 4), request_id=4)
+
     async def test_read_lock_state_rejects_a_trait_shaped_reply(self) -> None:
         lock = FakeLock()
         sess = await opened(lock)

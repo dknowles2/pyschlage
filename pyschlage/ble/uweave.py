@@ -4,10 +4,7 @@ A record is a CBOR map with small integer keys. The keys hold the API to
 call, the method in that API, and the params or the result. If the call
 fails, the record holds an error map and no result.
 
-This module only builds the calls that ``PROTOCOL.md`` fully records. For
-some calls, ``PROTOCOL.md`` gives only the name and not the params. Most of
-the commissioning and firmware calls are of this type. This module has no
-builder for them, because a builder would be a guess.
+See :mod:`pyschlage.ble.commissioning` for pairing and ownership calls.
 """
 
 from __future__ import annotations
@@ -89,7 +86,7 @@ class AuthMode(IntEnum):
     PAIRING = 1
     """The lock, which issued the tokens when it was paired locally.
 
-    We did not test this mode. schlage-uweave sends it to a BE459.
+    We tested this mode on a Sense BE479.
     """
 
     TOKEN = 2
@@ -311,15 +308,18 @@ def encode_request(api_id: int, method_id: int, params: Any = None) -> bytes:
     return cbor2.dumps(record)
 
 
-def decode_response(record: bytes) -> Any:
+def decode_response(record: bytes, *, request_id: int | None = None) -> Any:
     """Decodes a response record and returns its result.
 
     A trait read puts its payload one level down, under a second
     :data:`RESULT` key. A lock-state reply puts its report at a different
     path. The caller knows which call it made, so the caller gets the payload.
 
-    :param record: The decoded, decrypted CBOR record.
+    :param record: The CBOR response record.
     :type record: bytes
+    :param request_id: The ID to check in a pairing or ownership reply.
+    :type request_id: int or None
+    :rtype: Any
     :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure,
         or when the record is not a response.
     """
@@ -329,6 +329,8 @@ def decode_response(record: bytes) -> Any:
         raise UWeaveError(f"response is not valid CBOR: {ex}") from ex
     if not isinstance(response, dict):
         raise UWeaveError(f"response is not a map: {type(response).__name__}")
+    if request_id is not None and response.get(METHOD_ID) != request_id:
+        raise UWeaveError("unexpected response ID")
     if ERROR in response:
         code = _error_code(response[ERROR])
         raise UWeaveError(f"lock reported error {code}", code=code)
