@@ -1,14 +1,14 @@
 """Shapes of the JSON the Schlage WiFi cloud service returns.
 
-These describe the service's responses as the library actually reads them, so
-that mypy checks the key names and value types the parsing routines rely on.
-They are documentation of a reverse-engineered API, not validation: the
-service is free to send something else, and the ``cast`` each ``from_json()``
-performs is where that risk is taken.
+These types describe the responses of the service as the library reads them.
+With them, mypy checks the key names and value types that the parsing code
+uses. They document an API that we reverse engineered. They do not validate
+it. The service can send different data. Each ``from_json()`` does a ``cast``,
+and that is where we accept this risk.
 
-A key is required here only where the parsing code indexes it without
-guarding; everything the code reads with :meth:`dict.get` or behind an ``in``
-check is :data:`~typing.NotRequired`.
+A key is required here only if the parsing code reads it directly, with no
+check. All keys that the code reads with :meth:`dict.get` or after an ``in``
+check are :data:`~typing.NotRequired`.
 
 :meta private:
 """
@@ -44,8 +44,8 @@ class LockStateMetadataJson(TypedDict):
 class LockAttributesJson(TypedDict, total=False):
     """The ``attributes`` map of a lock.
 
-    The service reports a different subset of these per model and per
-    connectivity state, so none of them are required.
+    The service reports different keys for each model and each connection
+    state, so no key is required.
 
     :meta private:
     """
@@ -143,8 +143,8 @@ class LogMessageJson(TypedDict):
 class LogJson(TypedDict):
     """A log entry, as returned by ``GET /devices/{id}/logs``.
 
-    ``message`` is the bare string ``"RESET_LOGS"`` rather than an object when
-    the lock's history was cleared.
+    When the history of the lock was cleared, ``message`` is only the string
+    ``"RESET_LOGS"``, not an object.
 
     :meta private:
     """

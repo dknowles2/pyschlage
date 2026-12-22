@@ -49,11 +49,11 @@ class TestAccessCode:
         )
         assert AccessCode.from_json(mock_auth, access_code_json, wifi_device) == code
         to_json = code.to_json()
-        # Access codes returned by the API don't have the `notificationEnabled`` property, but
-        # we need to pass it when saving an access code.
+        # Access codes from the API do not have the `notificationEnabled`
+        # property, but we must send it when we save an access code.
         assert to_json.pop("notificationEnabled") == 0
-        # We also don't pass the `notification` property when saving an access code, but
-        # it appears to always be 0 when returned by the API.
+        # We also do not send the `notification` property when we save an
+        # access code. The API seems to always return 0 for it.
         access_code_json.pop("notification")
         assert to_json == access_code_json
 
@@ -79,11 +79,11 @@ class TestAccessCode:
         )
         assert AccessCode.from_json(mock_auth, json, wifi_device) == code
         to_json = code.to_json()
-        # Access codes returned by the API don't have the `notificationEnabled`` property, but
-        # we need to pass it when saving an access code.
+        # Access codes from the API do not have the `notificationEnabled`
+        # property, but we must send it when we save an access code.
         assert to_json.pop("notificationEnabled") == 0
-        # We also don't pass the `notification` property when saving an access code, but
-        # it appears to always be 0 when returned by the API.
+        # We also do not send the `notification` property when we save an
+        # access code. The API seems to always return 0 for it.
         json.pop("notification")
         assert to_json == json
 
@@ -108,11 +108,11 @@ class TestAccessCode:
         )
         assert AccessCode.from_json(mock_auth, json, wifi_device) == code
         to_json = code.to_json()
-        # Access codes returned by the API don't have the `notificationEnabled`` property, but
-        # we need to pass it when saving an access code.
+        # Access codes from the API do not have the `notificationEnabled`
+        # property, but we must send it when we save an access code.
         assert to_json.pop("notificationEnabled") == 0
-        # We also don't pass the `notification` property when saving an access code, but
-        # it appears to always be 0 when returned by the API.
+        # We also do not send the `notification` property when we save an
+        # access code. The API seems to always return 0 for it.
         json.pop("notification")
         assert to_json == json
 
@@ -139,11 +139,11 @@ class TestAccessCode:
         )
         assert AccessCode.from_json(mock_auth, json, wifi_device) == code
         to_json = code.to_json()
-        # Access codes returned by the API don't have the `notificationEnabled`` property, but
-        # we need to pass it when saving an access code.
+        # Access codes from the API do not have the `notificationEnabled`
+        # property, but we must send it when we save an access code.
         assert to_json.pop("notificationEnabled") == 0
-        # We also don't pass the `notification` property when saving an access code, but
-        # it appears to always be 0 when returned by the API.
+        # We also do not send the `notification` property when we save an
+        # access code. The API seems to always return 0 for it.
         json.pop("notification")
         assert to_json == json
 
@@ -165,7 +165,8 @@ class TestAccessCode:
         access_code.code = code
         with pytest.raises(InvalidCodeError, match="only the digits") as exc_info:
             access_code.save()
-        # Previously a non-numeric code raised a bare ValueError from save().
+        # In earlier versions, save() raised a ValueError for a code that was
+        # not a number.
         assert isinstance(exc_info.value, ValueError)
         mock_auth.request.assert_not_called()
 
@@ -477,7 +478,7 @@ class TestTemporarySchedule:
                 datetime(2027, 7, 15, 13, 0, 0),
                 datetime(2027, 7, 15, 13, 10, 0),
             ),
-            # Stay straddling spring-forward transition (EST -> EDT)
+            # Stay that includes the start of DST (EST -> EDT)
             (
                 "America/New_York",
                 datetime(2026, 3, 7, 20, 0, 0, tzinfo=UTC),
@@ -485,7 +486,7 @@ class TestTemporarySchedule:
                 datetime(2026, 3, 7, 15, 0, 0),
                 datetime(2026, 3, 9, 11, 0, 0),
             ),
-            # Stay straddling fall-back transition (EDT -> EST)
+            # Stay that includes the end of DST (EDT -> EST)
             (
                 "America/New_York",
                 datetime(2026, 10, 31, 19, 0, 0, tzinfo=UTC),
@@ -546,7 +547,7 @@ class TestTemporarySchedule:
         )
 
     def test_to_json_floors_subsecond_timestamps(self) -> None:
-        # Exact integer flooring avoids float truncation toward zero
+        # Integer floor division prevents float truncation toward zero
         # (1969-12-31 23:59:59.5 -> -1, not 0).
         sched = TemporarySchedule(
             start=datetime(1969, 12, 31, 23, 59, 59, 500000),
@@ -730,7 +731,7 @@ class TestTemporarySchedule:
         assert span_end.astimezone(UTC) == datetime(2026, 11, 1, 6, 15, 0, tzinfo=UTC)
         assert span_start.astimezone(UTC) < span_end.astimezone(UTC)
 
-        # Unambiguous endpoints are normalized to fold=0 even when fold=1 is passed.
+        # A time that occurs only once gets fold=0, also when fold=1 is given.
         unambiguous = TemporarySchedule(
             start=datetime(2026, 11, 1, 0, 30, 0),
             end=datetime(2026, 11, 1, 1, 30, 0),
@@ -744,7 +745,7 @@ class TestTemporarySchedule:
             with pytest.raises(ValueError, match="fold"):
                 fold_sched.to_aware(ny, fold=bad_fold)  # type: ignore[arg-type]
 
-        # Nonexistent hour on spring-forward day raises ValueError (start and end).
+        # An hour skipped when DST starts raises ValueError (start and end).
         gap_start = TemporarySchedule(
             start=datetime(2026, 3, 8, 2, 30, 0),
             end=datetime(2026, 3, 8, 4, 0, 0),

@@ -1,4 +1,4 @@
-"""How the library reaches a lock to change it."""
+"""How the library connects to a lock to change it."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from .transport import Transport
 
 
 class Setting(Enum):
-    """A lock setting that can be written over any transport.
+    """A lock setting that you can write over any transport.
 
-    Each backend knows how to address these for itself: the cloud service
-    takes a named device attribute, while a lock reached over Bluetooth LE
-    takes a numbered attribute of a trait.
+    Each backend sends these settings in its own way. The cloud service uses
+    a named device attribute. Over Bluetooth LE, the lock uses a numbered
+    attribute of a trait.
     """
 
     BEEPER_ENABLED = "beeper_enabled"
@@ -28,19 +28,19 @@ class Setting(Enum):
     """Whether lock-and-leave (a.k.a. "1-Touch Locking") is enabled."""
 
     AUTO_LOCK_TIME = "auto_lock_time"
-    """Seconds of inactivity before the lock locks itself."""
+    """Seconds without activity before the lock locks itself."""
 
 
 class LockBackend(Protocol):
-    """How the library reaches a lock to change it.
+    """How the library connects to a lock to change it.
 
-    The cloud service is one way to reach a lock; a direct Bluetooth LE
-    connection is another. Both take and return snapshots, so a caller cannot
-    tell from the result which way it went.
+    The library can connect to a lock through the cloud service or directly
+    over Bluetooth LE. Both backends take and return snapshots, so the result
+    does not show which backend was used.
 
-    Only the operations every backend can carry out live here. Access codes,
-    logs, users and notifications are cloud-only, and stay on
-    :class:`pyschlage.aio.Schlage`.
+    This protocol has only the operations that all backends can do. Access
+    codes, logs, users and notifications are available only from the cloud,
+    so they are on :class:`pyschlage.aio.Schlage`.
     """
 
     async def set_locked(self, lock: Lock, locked: bool) -> Lock:
@@ -68,7 +68,7 @@ class LockBackend(Protocol):
         ...  # pragma: no cover
 
 
-# The device attribute each setting is called in the cloud service's JSON.
+# The name of the device attribute for each setting in the cloud JSON.
 _CLOUD_ATTRIBUTES = {
     Setting.BEEPER_ENABLED: "beeperEnabled",
     Setting.LOCK_AND_LEAVE_ENABLED: "lockAndLeaveEnabled",
@@ -77,15 +77,15 @@ _CLOUD_ATTRIBUTES = {
 
 
 class CloudBackend:
-    """A :class:`LockBackend` that reaches locks through the cloud service."""
+    """A :class:`LockBackend` that connects to locks through the cloud."""
 
     def __init__(self, transport: Transport, user_id: str) -> None:
         """Initializes a CloudBackend.
 
-        :param transport: Transport used to issue requests.
+        :param transport: Transport used to send requests.
         :type transport: pyschlage.aio.Transport
-        :param user_id: The unique id of the authenticated user, which the
-            service records against a change made through a bridge.
+        :param user_id: The unique id of the authenticated user. The service
+            records this id for a change made through a bridge.
         :type user_id: str
         """
         self._transport = transport
@@ -106,9 +106,9 @@ class CloudBackend:
         if lock.is_wifi_lock:
             return await self._put_attributes(lock, {"lockState": lock_state})
 
-        # Bridge-attached locks take a command instead. Its reply reports the
-        # lock's state afterwards, so the returned Lock reflects what the lock
-        # reported rather than what was asked for.
+        # A lock connected through a bridge needs a command. The reply gives
+        # the new state of the lock. Thus, the returned Lock shows the state
+        # that the lock reported, not the state that we asked for.
         resp = await self._transport.send(
             request.change_lock_state(
                 lock.device_id,

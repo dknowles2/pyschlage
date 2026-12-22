@@ -31,12 +31,12 @@ from ..user import User
 class Lock:
     """A Schlage WiFi lock.
 
-    This is a frozen snapshot of the lock's state at the time it was fetched.
-    Methods on :class:`pyschlage.aio.Schlage` that change the lock return a new
-    ``Lock`` and leave this one as it was, and two snapshots compare equal when
-    the state they describe is the same. The values it holds, such as
-    :attr:`users` and :attr:`lock_state_metadata`, are ordinary objects; treat
-    them as read-only.
+    This is a frozen snapshot of the state of the lock when it was fetched.
+    The methods on :class:`pyschlage.aio.Schlage` that change the lock return
+    a new ``Lock``. They do not change this one. Two snapshots are equal when
+    they have the same state. The values in a snapshot, such as :attr:`users`
+    and :attr:`lock_state_metadata`, are usual objects that you can change.
+    Do not change them.
     """
 
     device_id: str
@@ -63,21 +63,21 @@ class Lock:
     battery_voltage: int | None = None
     """The no-load battery voltage of the lock, in millivolts.
 
-    This is the reading taken with the motor idle, from the lock's reported
-    diagnostics. It is None if the lock does not report it.
+    The lock measures this value when the motor is stopped, and sends it in
+    its diagnostics. It is None if the lock does not send it.
     """
 
     is_locked: bool | None = None
     """Whether the device is currently locked or None if lock is unavailable.
 
-    Locks that support deadlocking report True while deadlocked. Locks in
-    passage mode report False.
+    A lock that supports deadlocking reports True when it is deadlocked. A
+    lock in passage mode reports False.
     """
 
     is_jammed: bool | None = None
-    """Whether the lock has identified itself as jammed.
+    """Whether the lock reports that it is jammed.
 
-    This is True for both a jammed bolt and a jammed motor. Returns None if
+    This is True for a jammed bolt and for a jammed motor. It is None if the
     lock is unavailable.
     """
 
@@ -100,12 +100,12 @@ class Lock:
     """The MAC address for the lock or None if lock is unavailable."""
 
     device_uid: str | None = None
-    """The address of the lock's Bluetooth radio, as bare hex.
+    """The address of the Bluetooth radio of the lock, as hex digits only.
 
-    Reported only by locks whose Bluetooth address differs from
-    :attr:`mac_address`, which is the Encode Plus family; an Encode reports no
-    ``deviceUid`` at all. Where both are present, this is the one a Bluetooth
-    scan sees, and it comes without the separators :attr:`mac_address` has.
+    Only locks with a Bluetooth address different from :attr:`mac_address`
+    report this. These are the Encode Plus family. An Encode does not report
+    ``deviceUid``. If a lock reports both, a Bluetooth scan sees this address.
+    It does not have the separators that :attr:`mac_address` has.
     """
 
     ble_firmware_version: str | None = None
@@ -127,25 +127,24 @@ class Lock:
     """The manufacturer name reported by the lock."""
 
     access_code_length: int | None = None
-    """The number of digits in this lock's access codes, or None if unreported.
+    """The number of digits in the access codes of this lock, or None.
 
-    Non-positive sentinel values reported by the cloud API (``0`` and ``-1``)
-    are mapped to ``None``. The cloud attribute may be unreported (``None``)
-    even when the lock has a configured code length: a BE489WB and a BE499WB2
-    both report ``0`` to the cloud while answering 4 to the same question asked
-    over Bluetooth, which is the read the Schlage app itself trusts. See
-    :attr:`supported_features` (``variable_length_access_codes``) to check
-    whether the lock accepts variable-length (4 to 8 digit) codes.
+    The cloud API sends ``0`` or ``-1`` when it has no value. These values
+    become ``None``. The value can be ``None`` when the lock has a set code
+    length. A BE489WB and a BE499WB2 both report ``0`` to the cloud, but
+    report 4 over Bluetooth. The Schlage app uses the Bluetooth value. To
+    find if the lock accepts codes of 4 to 8 digits, see
+    :attr:`supported_features` (``variable_length_access_codes``).
     """
 
     max_user_codes: int | None = None
     """The maximum number of access codes this lock can store."""
 
     battery_low_state: BatteryState | None = None
-    """The coarse battery state reported by the lock.
+    """The general battery state that the lock reports.
 
-    This is independent of :attr:`battery_level`; locks may report a low
-    battery before the level drops appreciably.
+    This is not related to :attr:`battery_level`. A lock can report a low
+    battery before the level decreases much.
     """
 
     door_state: DoorState | None = None
@@ -155,13 +154,13 @@ class Lock:
     """
 
     alarm_mode: AlarmMode | None = None
-    """The event the lock's built-in alarm triggers on."""
+    """The event that starts the built-in alarm of the lock."""
 
     alarm_sensitivity: int | None = None
-    """The sensitivity of the lock's built-in alarm."""
+    """The sensitivity of the built-in alarm of the lock."""
 
     operating_mode: OperatingMode | None = None
-    """Which protocol stack the lock is operating under."""
+    """The protocol that the lock uses."""
 
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
@@ -187,8 +186,8 @@ class Lock:
     def sat(self) -> str:
         """The SAT that :func:`pyschlage.ble.connect` needs, as hex.
 
-        This is a secret: with :attr:`cat` it lets anyone in Bluetooth range
-        operate the lock. It is empty if the service reports none.
+        This is a secret. With :attr:`cat`, anyone in Bluetooth range can
+        operate the lock. It is empty if the service does not send one.
         """
         return self._sat
 
@@ -196,25 +195,25 @@ class Lock:
     def cat(self) -> str:
         """The Cloud Access Token that :func:`pyschlage.ble.connect` needs, as hex.
 
-        This is a secret, like :attr:`sat`. It is empty if the service reports
-        none.
+        This is a secret, like :attr:`sat`. It is empty if the service does
+        not send one.
         """
         return self._cat
 
     @property
     def is_wifi_lock(self) -> bool:
-        """Whether this lock talks to the cloud service directly over WiFi.
+        """Whether this lock connects to the cloud service directly over WiFi.
 
-        Locks that do not are reached indirectly, via a bridge, which requires
-        a different write path.
+        Other locks connect through a bridge. Writes to them use a different
+        method.
         """
         return any(self.device_type.startswith(p) for p in WIFI_DEVICE_TYPES)
 
     def refreshed(self, json: dict[str, Any]) -> Lock:
         """Returns the snapshot that replaces this one after a fetch or write.
 
-        Who last changed the lock survives a service poll here, as it does
-        when a synchronous :class:`pyschlage.lock.Lock` refreshes itself.
+        The new snapshot keeps the record of who last changed the lock, as a
+        synchronous :class:`pyschlage.lock.Lock` does when it refreshes.
 
         :param json: The lock's JSON, as the service returned it.
         :type json: dict
@@ -230,10 +229,10 @@ class Lock:
         )
 
     def auto_lock_times(self) -> tuple[int, ...]:
-        """Returns the auto-lock delays this lock supports, in seconds.
+        """Returns the auto-lock delays that this lock supports, in seconds.
 
-        These are the delays :meth:`pyschlage.aio.Schlage.set_auto_lock_time`
-        accepts for this lock. A delay of ``0`` turns off the auto-lock feature.
+        :meth:`pyschlage.aio.Schlage.set_auto_lock_time` accepts these delays
+        for this lock. A delay of ``0`` turns off the auto-lock feature.
 
         :rtype: tuple[int, ...]
         """

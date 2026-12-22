@@ -36,8 +36,8 @@ class TestEncodeRequest:
         assert cbor2.loads(record) == {1: 8, 2: 4, 16: {0: 1}}
 
     def test_method_ids_are_the_app_s_constants(self) -> None:
-        # Key 2 is the method within the API, not a counter, so these are
-        # fixed values the lock dispatches on.
+        # Key 2 is the method in the API, not a counter, so these values are
+        # fixed.
         assert uweave.METHOD_AUTHORIZE == 1
         assert uweave.METHOD_2 == 2
         assert uweave.METHOD_3 == 3
@@ -52,8 +52,8 @@ class TestDecodeResponse:
         assert uweave.decode_response(record) == {0: 1, 21: 95}
 
     def test_leaves_a_trait_payload_nested(self) -> None:
-        # A trait read nests its payload under a second result key; unwrapping
-        # it is the caller's business, since a lock-state report does not.
+        # A trait read puts its payload under a second result key. The caller
+        # gets the payload, because a lock-state reply uses a different path.
         record = cbor2.dumps({1: 8, 2: 1, 17: {17: "BE489CEN619"}})
         assert uweave.decode_response(record) == {17: "BE489CEN619"}
 
@@ -116,12 +116,12 @@ class TestAuthorizeCat:
         assert cbor2.loads(record) == {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: b"\xca\xfe"}}
 
     def test_keeps_the_bytes_real_locks_accepted(self) -> None:
-        # Key order included, which comparing decoded maps would not notice.
+        # This also checks key order. A comparison of decoded maps would not.
         record = uweave.authorize_cat(b"\xca\xfe")
         assert record.hex() == "a30105020110a3000201000242cafe"
 
     def test_is_the_same_record_every_time(self) -> None:
-        # Nothing varies per call: there is no counter in the envelope.
+        # Each call gives the same bytes, because the envelope has no counter.
         first = uweave.authorize_cat(b"\xca\xfe")
         assert first == uweave.authorize_cat(b"\xca\xfe")
 
@@ -132,12 +132,12 @@ class TestLockState:
         assert cbor2.loads(record) == {1: 6, 2: 3}
 
     def test_method_is_scoped_to_its_api(self) -> None:
-        # 3 means "read the lock state" under API 6 and "update" under API 8.
+        # 3 reads the lock state under API 6. Under API 8 it does other things.
         assert uweave.METHOD_READ_LOCK_STATE == uweave.METHOD_3 == 3
 
     def test_every_level_is_a_map(self) -> None:
-        # Not arrays: the app's chain is five Map.get(UnsignedInteger) calls,
-        # and the CBOR library it bundles puts get only on maps.
+        # Not arrays. The app uses five Map.get(UnsignedInteger) calls, and in
+        # the CBOR library of the app, only maps have get.
         report = {uweave.REPORT_BATTERY_LEVEL: 42}
         assert uweave.lock_state_report({1: {0: {0: {1: report}}}}) == report
 
@@ -158,8 +158,8 @@ class TestLockState:
             uweave.lock_state_report(result)
 
     def test_rejects_an_array_level(self) -> None:
-        # An array where a map belongs is a wrong reading of the path, not a
-        # shape to accommodate.
+        # An array where a map should be means that the path is wrong. We do
+        # not accept it.
         with pytest.raises(UWeaveError, match=re.escape("list at result[1]")):
             uweave.lock_state_report({1: [[{1: "report"}]]})
 
@@ -168,9 +168,9 @@ class TestLockState:
             uweave.lock_state_report({17: {17: "a trait reply"}})
 
     def test_no_report_key_can_satisfy_the_first_lookup(self) -> None:
-        # What stops a bare report being mistaken for the top of the path is
-        # that no report key is 1. That holds by the key assignment, so a new
-        # REPORT_* of 1 would quietly make a bare report walkable.
+        # No report key is 1. Thus, a report cannot look like the top of the
+        # path. If a new REPORT_* constant were 1, a report could look like
+        # the path, and no error would occur.
         report_keys = {
             value for name, value in vars(uweave).items() if name.startswith("REPORT_")
         }
@@ -183,7 +183,7 @@ class TestTraits:
         assert cbor2.loads(record) == {1: 8, 2: 4, 16: {0: 1, 1: 4}}
 
     def test_read_takes_another_method(self) -> None:
-        # A lock config group's scalar reads go through the add method.
+        # Single-value reads of the lock config group use METHOD_2.
         record = uweave.read_trait(
             uweave.TRAIT_LOCK_CONFIG,
             uweave.ACCESS_CODE_LENGTH[0],
@@ -237,14 +237,14 @@ class TestSetLocked:
         assert cbor2.loads(record)[16][2][0] == LockState.UNLOCKED
 
     def test_value_is_a_plain_int(self) -> None:
-        # cbor2 would encode an IntEnum as its int anyway, but keeping the
-        # ordinal plain means the record cannot depend on that.
+        # cbor2 encodes an IntEnum as its int. But we send a plain int, so the
+        # record does not depend on this.
         value = cbor2.loads(uweave.set_locked(True, USER_ID))[16][2][0]
         assert type(value) is int
 
     def test_ordinal_and_value_coincide(self) -> None:
-        # The app sends the enum's ordinal. They match the wire values only
-        # because INVALID is declared last there, so this pins the pair the
-        # library actually sends.
+        # The app sends the ordinal of the enum. The ordinals are equal to the
+        # values only because the app declares INVALID last. This test checks
+        # the two values that the library sends.
         assert int(LockState.UNLOCKED) == 0
         assert int(LockState.LOCKED) == 1

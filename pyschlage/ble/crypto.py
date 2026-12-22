@@ -1,8 +1,8 @@
 """Cryptography for the uWeave BLE session.
 
-The constructions are reproduced as the app performs them, and a BE489WB and a
-BE499WB2 have both accepted them. Where the app's own behavior is unsafe, this
-module refuses rather than copying it.
+This module does the same cryptographic steps as the app. A BE489WB and a
+BE499WB2 both accepted them. Where the app does something unsafe, this module
+raises an error. It does not copy the unsafe behavior.
 """
 
 from __future__ import annotations
@@ -62,18 +62,18 @@ class Macaroon:
     tag: bytes = field(repr=False)
     """The HMAC-SHA256 tag, truncated to :data:`TAG_LEN`.
 
-    A SAT's tag is the secret every session key derives from, so it is kept
-    out of the repr.
+    All session keys come from the tag of a SAT, so the tag is secret. It is
+    not included in the repr.
     """
 
     @classmethod
     def decode(cls, data: bytes) -> Macaroon:
         """Decodes a macaroon from its CBOR representation.
 
-        The caveats and the tag are two items written one after the other, not
-        an array holding both. The whole thing arrives wrapped in an outer byte
-        string from the cloud service, which this unwraps. It is wrapped once,
-        so this unwraps once.
+        The caveats and the tag are two separate items, one after the other.
+        They are not in one array. The cloud service puts the two items inside
+        one outer byte string. This method removes that outer byte string. The
+        service adds only one outer layer, so this method removes only one.
 
         :param data: The CBOR-encoded macaroon.
         :type data: bytes
@@ -85,7 +85,7 @@ class Macaroon:
             decoder = cbor2.CBORDecoder(io.BytesIO(data))
             first = decoder.decode()
             if isinstance(first, bytes):
-                # An outer byte string holding the real representation.
+                # An outer byte string that holds the macaroon.
                 decoder = cbor2.CBORDecoder(io.BytesIO(first))
                 first = decoder.decode()
             if not isinstance(first, list):
@@ -104,8 +104,9 @@ class Macaroon:
     def encode(self) -> bytes:
         """Returns the CBOR representation of this macaroon.
 
-        The caveats and the tag go out as two top-level items, which is what
-        the lock expects; an array holding both would not decode.
+        The caveats and the tag are written as two top-level items, because
+        the lock expects this. The lock cannot decode one array that holds
+        both.
 
         :rtype: bytes
         """
@@ -115,8 +116,8 @@ class Macaroon:
 def decode_token(value: str | bytes) -> bytes:
     """Decodes a SAT or CAT as the cloud service reports it.
 
-    The tokens are hex, which the app converts a nibble pair at a time. Bytes
-    pass through, so a caller holding an already-decoded token need not care.
+    The service sends the tokens as hex strings. If the value is already
+    bytes, this function returns it unchanged.
 
     :param value: The token, as hex or as the bytes it decodes to.
     :type value: str or bytes
@@ -136,13 +137,14 @@ def session_tag(
 ) -> bytes:
     """Returns the handshake tag for the given step.
 
-    The app mints these with the SAT's own tag as the HMAC key. Index 1 is the
-    tag the app sends with its extended SAT; index 2 is what the lock must
-    reply with for the handshake to be trusted.
+    The app makes these tags with the tag of the SAT as the HMAC key. Index 1
+    is the tag that the app sends with its extended SAT. Index 2 is the tag
+    that the lock must send back. If the lock sends a different value, the
+    handshake fails.
 
     :param sat_tag: The tag of the SAT macaroon, used as the HMAC key.
     :type sat_tag: bytes
-    :param index: Which tag to mint.
+    :param index: Which tag to make.
     :type index: int
     :param client_random: The random bytes the app contributed.
     :type client_random: bytes
@@ -166,8 +168,8 @@ def extend_sat(
     :type client_random: bytes
     :param server_random: The random bytes the lock contributed.
     :type server_random: bytes
-    :return: The record to write, and the original SAT tag, which keys the rest
-        of the handshake.
+    :return: The record to write, and the original SAT tag. The rest of the
+        handshake uses this tag as its key.
     :rtype: tuple[bytes, bytes]
     """
     macaroon = Macaroon.decode(sat)
@@ -215,14 +217,14 @@ def record_nonce(session_id: bytes, direction: int, counter: int) -> bytes:
 class RecordCipher:
     """Encrypts and decrypts session records.
 
-    Each direction has its own counter, starting at 1 and incrementing per
-    record.
+    Each direction has its own counter. The counter starts at 1 and increases
+    by one for each record.
 
-    There is deliberately no way to restart the counters. A reconnect means a
-    new handshake and a new key, so :class:`pyschlage.ble.session.Session`
-    builds a fresh cipher; restarting them under a key that is still live would
-    repeat EAX nonces, which leaks the xor of the two plaintexts and undermines
-    the tag.
+    You cannot set the counters back to 1. This is intentional. A new
+    connection does a new handshake and gets a new key, so
+    :class:`pyschlage.ble.session.Session` makes a new cipher. If the counters
+    started again with the same key, EAX nonces would repeat. A repeated nonce
+    shows the XOR of the two plaintexts and makes the tag unsafe.
     """
 
     def __init__(self, session_key: bytes, session_id: bytes) -> None:
@@ -240,10 +242,10 @@ class RecordCipher:
     def _next_nonce(self, direction: int) -> bytes:
         counter = self._counters[direction]
         if counter > _MAX_COUNTER:
-            # A record counter is one byte of the nonce. The app truncates and
-            # carries on, which repeats a nonce under a live key; refuse
-            # instead. Recovery is a fresh handshake, deriving a new key and
-            # session id, not a restart of the counters.
+            # The nonce holds only one byte of the record counter. The app cuts
+            # the counter to one byte and continues, so a nonce repeats with
+            # the same key. We raise an error instead. To continue, do a new
+            # handshake to get a new key and session id.
             raise BleSessionError(
                 f"record counter for direction {direction:#x} overflowed; "
                 "open a new session to continue"

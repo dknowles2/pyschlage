@@ -91,14 +91,14 @@ class TestConstruction:
         ):
             schlage = await Schlage.authenticate("user", "pass", session=session)
         assert schlage.user_id == USER_ID
-        # The session was not ours, so closing the client leaves it open.
+        # We did not make the session, so closing the client does not close it.
         await schlage.close()
         session.close.assert_not_called()
 
     async def test_authenticate_builds_auth_off_the_event_loop(
         self, transport: FakeTransport
     ) -> None:
-        # Auth's Cognito client reads botocore's data files as it is built.
+        # The Cognito client of Auth reads botocore data files when it is made.
         threads = []
 
         def fake_auth(*args: Any) -> mock.Mock:
@@ -127,7 +127,7 @@ class TestConstruction:
             schlage = await Schlage.authenticate("user", "pass")
         await schlage.close()
         session.close.assert_awaited_once()
-        # Closing twice is harmless.
+        # A second close is safe.
         await schlage.close()
         session.close.assert_awaited_once()
 
@@ -268,7 +268,7 @@ class TestLocks:
         transport: FakeTransport,
         wifi_lock_json: dict[str, Any],
     ) -> None:
-        # With only an id there is no earlier state to keep.
+        # With only an id, there is no previous state to keep.
         wifi_lock_json["attributes"]["lockStateMetadata"] = {
             "actionType": "deepQuery",
             "UUID": None,
@@ -341,7 +341,7 @@ class TestLockState:
             {"result": {"state": 0, "batteryLevel": 40, "alarmSelection": 0}}
         )
         lock = await schlage.set_locked(ble_lock_snapshot, False)
-        # The snapshot reflects what the lock reported, not what was asked.
+        # The snapshot has the state that the lock reported, not the requested state.
         assert lock.is_locked is False
         assert lock.is_jammed is False
         assert lock.battery_level == 40
@@ -420,8 +420,8 @@ class TestLockState:
         wifi_lock_json: dict[str, Any],
         wifi_lock_snapshot: Lock,
     ) -> None:
-        # 300 seconds is an Encode Plus delay, so an Encode refuses it even
-        # though some model accepts it.
+        # 300 seconds is an Encode Plus delay. Other models accept it, but an
+        # Encode does not.
         with pytest.raises(ValueError, match="auto_lock_time must be one of"):
             await schlage.set_auto_lock_time(wifi_lock_snapshot, 300)
         assert transport.requests == []
@@ -522,8 +522,8 @@ class TestAccessCodes:
         assert command == request.send_command(
             "__wifi_uuid__", request.ADD_ACCESS_CODE, new_code.to_json()
         )
-        # A code the service has just minted has no notification yet, so one is
-        # created rather than updated.
+        # A new code from the service has no notification yet. Thus, the client
+        # makes a notification and does not update one.
         assert notification.method == "post"
         assert notification.json == {
             "notificationId": f"{USER_ID}___new_code__",
@@ -574,13 +574,13 @@ class TestAccessCodes:
         access_code_snapshot: AccessCode,
         notification_json: dict[str, Any],
     ) -> None:
-        # A code with no notification gets one created on its first update.
+        # If a code has no notification, its first update makes one.
         transport.returns(None, notification_json)
         updated = await schlage.update_access_code(access_code_snapshot)
         assert transport.requests[1].method == "post"
 
-        # That notification exists now, so the next update changes it in place
-        # rather than creating it again, which the service would refuse.
+        # That notification exists now. Thus, the next update changes it and
+        # does not make it again, because the service would refuse that.
         transport.requests.clear()
         transport.returns(None, notification_json)
         await schlage.update_access_code(replace(updated, name="Renamed"))

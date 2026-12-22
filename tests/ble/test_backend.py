@@ -78,9 +78,9 @@ class FakeRadio(FakeBleakClient):
         self._packetizer = framing.Packetizer()
 
     async def on_write(self, packet: bytes) -> None:
-        # The app's own connection request carries a role nibble of zero, which
-        # on the receive side means "middle of a record", so the lock has to
-        # pick it out by the high bit instead.
+        # The connection request of the app has a role nibble of zero. On
+        # receive, zero means "middle of a record". Thus, the lock must use
+        # the high bit to identify the request.
         if packet[0] >> 4 >= 8:
             await self.lock.write_connection_request(packet[1:])
         else:
@@ -254,9 +254,9 @@ class TestMergeLockState:
         assert lock.door_state is DoorState.OPEN
 
     def test_merges_a_report_a_real_lock_sent(self, wifi_lock_snapshot: Lock) -> None:
-        # Verbatim from a BE489WB. Keys 13, 15, 16, 18, 19 and 20 are not
-        # described anywhere and are dropped rather than guessed at; 25 is
-        # absent, that lock having no door sensor.
+        # Copied exactly from a BE489WB. No source describes keys 13, 15, 16,
+        # 18, 19 and 20, so we ignore them and do not guess. Key 25 is not
+        # there, because that lock has no door sensor.
         report = {
             0: 0,
             12: 0,
@@ -281,8 +281,8 @@ class TestMergeLockState:
         assert lock.alarm_mode is AlarmMode.DISABLED
         assert lock.operating_mode is OperatingMode.SCHLAGE
         assert lock.door_state is None
-        # The firmware version in key 20 goes nowhere: a trait read already
-        # reports it, and nothing confirms that is what the key means.
+        # We do not use the firmware version in key 20. A trait read already
+        # reports it, and no source confirms what the key means.
         assert lock.firmware_version == start.firmware_version
 
     def test_drops_keys_with_no_field(self, wifi_lock_snapshot: Lock) -> None:
@@ -304,8 +304,8 @@ class TestBleBackend:
 
     async def test_set_locked_merges_the_report(self, wifi_lock_snapshot: Lock) -> None:
         ble, lock = await self.opened()
-        # Start from a snapshot that disagrees with the report, so a merge that
-        # silently did nothing could not pass this.
+        # Start from a snapshot that is different from the report. Then a
+        # merge that did nothing cannot pass this test.
         start = replace(wifi_lock_snapshot, is_locked=False, battery_level=95)
         lock.replies_with(
             {
@@ -343,10 +343,10 @@ class TestBleBackend:
         assert params[0] == uweave.TRAIT_LOCK_CONFIG
         assert params[1] == attribute
         assert params[2][0] == value
-        # Not a bool, which CBOR encodes as something other than an integer.
+        # Not a bool, because CBOR does not encode a bool as an integer.
         assert type(params[2][0]) is int
-        # The lock does not report the setting back, so the snapshot carries
-        # what was asked for.
+        # The lock does not send back the setting, so the snapshot has the
+        # requested value.
         assert getattr(got, field) == want
 
     async def test_get_state_refreshes_from_the_lock(
@@ -362,7 +362,7 @@ class TestBleBackend:
         got = await ble.get_state(start)
         assert got.is_locked is False
         assert got.battery_level == 61
-        # Everything only the cloud knows survives the refresh.
+        # The refresh keeps all data that only the cloud has.
         assert got.name == start.name
         assert got.users == start.users
         assert cbor2.loads(lock.plaintexts[1]) == {1: 6, 2: 3}
@@ -370,7 +370,7 @@ class TestBleBackend:
     async def test_a_failed_command_is_not_taken_for_success(
         self, wifi_lock_snapshot: Lock
     ) -> None:
-        # The envelope carries no error: the lock took the request and then
+        # The envelope has no error. The lock accepted the request and then
         # could not do it.
         ble, lock = await self.opened()
         failed = {2: 7, 17: {4: 2, 18: {4: 5}}}
@@ -384,9 +384,9 @@ class TestBleBackend:
         assert set(backend._BLE_ATTRIBUTES) == set(Setting)
 
 
-# A BE489WB advertises the address the cloud reports; a BE499WB2 advertises
-# its Bluetooth radio's instead, and is identifiable only by the name it
-# derives from its serial.
+# A BE489WB advertises the address that the cloud reports. A BE499WB2
+# advertises the address of its Bluetooth radio. We can identify it only by
+# the name that it makes from its serial number.
 BE489_PAYLOAD = bytes.fromhex("0100090201004902ec335aa6d2b5000000")
 BE499_PAYLOAD = bytes.fromhex("01001702010005e92a3877019d00000000")
 
@@ -426,9 +426,9 @@ class TestAdvertisedName:
     @pytest.mark.parametrize(
         ("serial", "want"),
         [
-            # The cloud reports the hex in lower case and the locks
-            # advertise it in upper, which is what made a case-sensitive
-            # comparison silently never match.
+            # The cloud reports the hex in lower case, and the locks
+            # advertise it in upper case. Thus, a case-sensitive comparison
+            # never matched, and gave no error.
             ("310000000003e374", "SCHLAGE0003E374"),
             ("350000000018b5b2", "SCHLAGE0018B5B2"),
             ("350000000018B5B2", "SCHLAGE0018B5B2"),
@@ -453,18 +453,18 @@ class TestMatches:
         assert backend.matches(lock, found_device, advertisement())
 
     def test_on_the_mac_in_the_payload(self) -> None:
-        # What a BE489WB gives: the address the cloud reports, and no
-        # deviceUid at all.
+        # A BE489WB gives the address that the cloud reports, and no
+        # deviceUid.
         lock = Lock(device_id="x", mac_address="02:EC:33:5A:A6:D2", device_uid=None)
         found_device = device("some-core-bluetooth-handle")
         assert backend.matches(lock, found_device, advertisement(BE489_PAYLOAD))
 
     def test_on_the_device_uid(self) -> None:
-        # The app's own fallback for the Encode Plus family: macAddress is
-        # whatever the lock reports over the cloud, deviceUid is its Bluetooth
-        # radio's address, and on that family they differ. The value is as the
-        # cloud gives it: bare lower-case hex, no separators, against an
-        # advertisement that formats it with colons in upper case.
+        # The app uses this second match for the Encode Plus family.
+        # macAddress is the address that the lock reports to the cloud.
+        # deviceUid is the address of its Bluetooth radio. On this family, the
+        # two are different. The value is in the cloud format: lower-case hex
+        # with no separators. The advertisement uses upper case and colons.
         lock = Lock(
             device_id="x",
             mac_address="F0:42:8B:10:71:B1",
@@ -476,8 +476,8 @@ class TestMatches:
         assert backend.matches(lock, found_device, seen)
 
     def test_device_uid_needs_no_name(self) -> None:
-        # Which matters because the name is intermittent: the same lock has
-        # advertised without one.
+        # This is important because the lock does not always advertise a
+        # name. The same lock has advertised with no name.
         lock = Lock(device_id="x", device_uid="e92a3877019d")
         assert backend.matches(lock, device("handle"), advertisement(BE499_PAYLOAD))
 
@@ -486,9 +486,9 @@ class TestMatches:
         assert not backend.matches(lock, device("handle"), advertisement(BE499_PAYLOAD))
 
     def test_on_the_serial_derived_name(self) -> None:
-        # What a BE499WB2 needs: it advertises a MAC the cloud never reports.
-        # The serial is as the cloud gives it, lower case, against an
-        # advertisement in upper.
+        # A BE499WB2 needs this match, because it advertises a MAC that the
+        # cloud does not report. The serial number is in the cloud format,
+        # lower case. The advertisement uses upper case.
         lock = Lock(
             device_id="x",
             mac_address="F0:42:8B:10:71:B1",
@@ -505,8 +505,8 @@ class TestMatches:
         assert backend.matches(lock, found_device, advertisement(BE499_PAYLOAD))
 
     def test_never_on_a_name_merely_being_schlage_ish(self) -> None:
-        # The failure this exists to prevent: a sibling lock answers the
-        # handshake's first step and then goes silent.
+        # This test prevents this failure: a different lock answers the first
+        # step of the handshake and then stops answering.
         lock = Lock(
             device_id="x",
             mac_address="F0:42:8B:10:71:B1",
@@ -518,7 +518,7 @@ class TestMatches:
     def test_no_match_without_any_identifier(self) -> None:
         lock = Lock(device_id="x")
         found_device = device("handle", "SCHLAGE0018B5B2")
-        # No MAC and no serial, so nothing to match on.
+        # No MAC and no serial number, so there is nothing to match.
         assert not backend.matches(lock, found_device, advertisement(BE499_PAYLOAD))
 
 
@@ -534,8 +534,8 @@ class TestDiscover:
             backend.BleakScanner, "discover", new=mock.AsyncMock(return_value=found)
         ) as discover:
             got = await backend.discover(timeout=1.0)
-        # Unfiltered: a service filter discards advertisements with no service
-        # UUIDs at all, which is every one of these.
+        # No filter. A service filter discards advertisements that have no
+        # service UUIDs, and none of these have service UUIDs.
         discover.assert_awaited_once_with(timeout=1.0, return_adv=True)
         assert list(got) == ["lock"]
 
@@ -604,8 +604,8 @@ class TestConnect:
         assert radio.unnotified == [backend.RX_DATA]
 
     async def test_uses_a_connected_client_and_leaves_it_connected(self) -> None:
-        # Home Assistant connects through bleak-retry-connector, so it has a
-        # client rather than a device to hand over.
+        # Home Assistant connects through bleak-retry-connector, so it gives a
+        # client, not a device.
         radio = FakeRadio()
         async with radio:
             async with backend.connect(

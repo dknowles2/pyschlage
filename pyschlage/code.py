@@ -1,4 +1,4 @@
-"""Objects and routines related to Schlage WiFI access codes."""
+"""Objects and functions for Schlage WiFi access codes."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ _EPOCH = datetime(1970, 1, 1)
 
 @dataclass
 class MultiRecurringSchedule:
-    """A schedule consisting of at most two recurring schedules."""
+    """A schedule that has one or two recurring schedules."""
 
     schedule1: RecurringSchedule | None
     """The first recurring schedule during which the access code is enabled."""
@@ -94,30 +94,31 @@ def _lock_local_to_aware(dt: datetime, tz: tzinfo, fold: int) -> datetime:
 class TemporarySchedule:
     """A temporary schedule for when an AccessCode is enabled.
 
-    The Schlage API encodes temporary schedule boundaries as lock-local
-    wall-clock time (whole seconds since ``1970-01-01 00:00:00`` with no
-    timezone or DST information; sub-second microseconds are truncated on
-    serialization). Accordingly, :attr:`start` and :attr:`end` are naive
-    :class:`~datetime.datetime` objects in the lock's local timezone.
+    The Schlage API sends the start and end of a temporary schedule as the
+    local clock time of the lock. The value is whole seconds since
+    ``1970-01-01 00:00:00``, with no timezone or DST data. Microseconds are
+    removed when the schedule is sent. Thus, :attr:`start` and :attr:`end` are
+    naive :class:`~datetime.datetime` objects in the local timezone of the
+    lock.
 
     Do not call :meth:`datetime.datetime.astimezone` or
     :meth:`datetime.datetime.timestamp` directly on :attr:`start` or
-    :attr:`end`, as Python interprets naive datetimes in the host OS timezone.
-    Instead, use :meth:`from_aware` and :meth:`to_aware` with a PEP 495
-    :class:`~datetime.tzinfo` (such as :class:`zoneinfo.ZoneInfo`) representing
-    the lock's timezone.
+    :attr:`end`. Python reads naive datetimes in the timezone of the host
+    computer. Use :meth:`from_aware` and :meth:`to_aware` with a PEP 495
+    :class:`~datetime.tzinfo` (such as :class:`zoneinfo.ZoneInfo`) for the
+    timezone of the lock.
 
     :raise ValueError: If ``start`` or ``end`` has ``tzinfo`` set.
     """
 
     start: datetime
-    """The lock-local wall-clock time at which the schedule should start.
+    """The local clock time of the lock when the schedule starts.
 
     Must be a naive :class:`~datetime.datetime` (``tzinfo is None``).
     """
 
     end: datetime
-    """The lock-local wall-clock time at which the schedule should end.
+    """The local clock time of the lock when the schedule ends.
 
     Must be a naive :class:`~datetime.datetime` (``tzinfo is None``).
     """
@@ -138,8 +139,8 @@ class TemporarySchedule:
     ) -> TemporarySchedule:
         """Creates a TemporarySchedule from timezone-aware datetimes.
 
-        Converts ``start`` and ``end`` to the lock's timezone ``tz`` and stores
-        their lock-local wall-clock components.
+        Converts ``start`` and ``end`` to ``tz``, the timezone of the lock,
+        and keeps their local clock times.
 
         :param start: Timezone-aware start instant.
         :type start: datetime.datetime
@@ -151,9 +152,10 @@ class TemporarySchedule:
         :type tz: datetime.tzinfo
         :rtype: TemporarySchedule
         :raise TypeError: If ``tz`` is not a :class:`~datetime.tzinfo` instance.
-        :raise ValueError: If either datetime is naive, does not exist in its
-            timezone (DST spring-forward gap), or maps to an ambiguous repeated
-            local time (DST fall-back fold) in ``tz``.
+        :raise ValueError: If a datetime is naive, does not exist in its
+            timezone (the hour skipped when DST starts), or is a local time
+            that occurs two times in ``tz`` (the hour repeated when DST
+            ends).
         """
         return cls(
             start=_aware_to_lock_local(start, tz),
@@ -165,22 +167,22 @@ class TemporarySchedule:
     ) -> tuple[datetime, datetime]:
         """Returns ``(start, end)`` as timezone-aware datetimes in ``tz``.
 
-        Unambiguous endpoints are always normalized to ``fold=0``.
+        A time that occurs only once always gets ``fold=0``.
 
         :param tz: A PEP 495 :class:`~datetime.tzinfo` for the lock's timezone
             (e.g. ``zoneinfo.ZoneInfo("America/New_York")``; legacy ``pytz``
             timezones are not supported).
         :type tz: datetime.tzinfo
-        :param fold: Disambiguates repeated local times during a DST fall-back
-            transition (``0`` for the earlier occurrence, ``1`` for the later).
-            Pass a single int to apply to both endpoints or a ``(start_fold,
-            end_fold)`` 2-tuple to disambiguate them independently.
+        :param fold: Selects which time to use when a local time occurs two
+            times because DST ends (``0`` for the first, ``1`` for the
+            second). Give one int for both times, or a ``(start_fold,
+            end_fold)`` tuple to select each time separately.
         :type fold: int | tuple[int, int]
         :rtype: tuple[datetime.datetime, datetime.datetime]
         :raise TypeError: If ``tz`` is not a :class:`~datetime.tzinfo` instance.
         :raise ValueError: If ``start`` or ``end`` has ``tzinfo`` set, if
-            ``fold`` is invalid, if ``tz`` has no UTC offset, or if either
-            endpoint does not exist in ``tz`` (DST spring-forward gap).
+            ``fold`` is not valid, if ``tz`` has no UTC offset, or if a time
+            does not exist in ``tz`` (the hour skipped when DST starts).
         """
         self._validate_naive()
         if isinstance(fold, tuple):
@@ -220,7 +222,7 @@ class TemporarySchedule:
 
 @dataclass
 class DaysOfWeek:
-    """Enabled status for each day of the week."""
+    """Whether the code is enabled on each day of the week."""
 
     sun: bool = True
     mon: bool = True
@@ -255,19 +257,19 @@ class RecurringSchedule:
     """A recurring schedule for when an AccessCode is enabled."""
 
     days_of_week: DaysOfWeek = field(default_factory=DaysOfWeek)
-    """Days of the week on which the access code is enabled."""
+    """Days of the week when the access code is enabled."""
 
     start_hour: int = _MIN_HOUR
-    """Hour at which the access code is enabled."""
+    """Hour when the access code is enabled."""
 
     start_minute: int = _MIN_MINUTE
-    """Minute at which the access code is enabled."""
+    """Minute when the access code is enabled."""
 
     end_hour: int = _MAX_HOUR
-    """Hour at which the access code is disabled."""
+    """Hour when the access code is disabled."""
 
     end_minute: int = _MAX_MINUTE
-    """Minute at which the access code is disabled."""
+    """Minute when the access code is disabled."""
 
     @classmethod
     def from_json(
@@ -312,7 +314,7 @@ class RecurringSchedule:
 def schedule_from_json(
     json: payload.AccessCodeJson,
 ) -> MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None:
-    """Creates the schedule described by an access code's JSON dict.
+    """Creates the schedule from the JSON dict of an access code.
 
     :meta private:
     """
@@ -327,11 +329,11 @@ def schedule_from_json(
 
 
 def validate_code(code: str) -> None:
-    """Checks that ``code`` is one the lock will accept.
+    """Checks that the lock will accept ``code``.
 
-    Lives here rather than on a model so that every path that builds the
-    service's access code JSON is covered by it, including the ones that do not
-    go through :class:`AccessCode`.
+    This function is here, not on a model, so that all code that makes access
+    code JSON uses it. This includes code that does not use
+    :class:`AccessCode`.
 
     :param code: The access code's digits.
     :type code: str
@@ -345,8 +347,8 @@ def validate_code(code: str) -> None:
             f"Access code must be {_MIN_CODE_LENGTH} to {_MAX_CODE_LENGTH} "
             f"digits long, but has {len(code)} digits"
         )
-    # str.isdigit() also accepts non-ASCII digits, which int() would happily
-    # parse into a code the user never typed.
+    # str.isdigit() also accepts digits that are not ASCII. int() would
+    # change these into a code that the user did not type.
     if not code.isascii() or not code.isdigit():
         raise InvalidCodeError("Access code must contain only the digits 0-9")
 
@@ -362,9 +364,8 @@ def access_code_to_json(
 ) -> dict[str, Any]:
     """Returns the JSON representation of an access code.
 
-    Every write of the cloud service's access code JSON happens here, so that
-    other model layers can reuse the mapping rather than growing a second copy
-    of it.
+    All access code JSON for the cloud service is made here. Thus, the sync
+    and async models use the same mapping, and there is no second copy.
 
     :meta private:
     """
@@ -394,11 +395,11 @@ def access_code_to_json(
 
 
 class AccessCodeFields(TypedDict):
-    """The fields of an access code parsed out of its JSON representation.
+    """The fields of an access code, read from its JSON representation.
 
-    Splatting this into a model's constructor is checked, so a model that
-    consumes :func:`access_code_fields` has to accept exactly these fields
-    with these types.
+    The type checker checks ``**fields`` when it is given to a model
+    constructor. Thus, a model that uses :func:`access_code_fields` must
+    accept these fields with these types, and no others.
 
     :meta private:
     """
@@ -418,12 +419,11 @@ def access_code_fields(
     device_id: str,
     notify_on_use: bool,
 ) -> AccessCodeFields:
-    """Maps an access code's JSON representation onto :class:`AccessCode`'s
-    field names.
+    """Maps the JSON representation of an access code to the field names of
+    :class:`AccessCode`.
 
-    Every read of the cloud service's access code JSON happens here, so that
-    other model layers can reuse the mapping rather than growing a second copy
-    of it.
+    All access code JSON from the cloud service is read here. Thus, the sync
+    and async models use the same mapping, and there is no second copy.
 
     :meta private:
     """
@@ -449,15 +449,15 @@ class AccessCode(Mutable):
     code: str = ""
     """The access code.
 
-    Must be a string of ``4`` to ``8`` digits. Leading zeros are significant
-    and must be included, since the code's length is sent to the lock along
-    with the code itself.
+    Must be a string of ``4`` to ``8`` digits. Include leading zeros. The
+    library sends the length of the code to the lock with the code, so leading
+    zeros change the code.
     """
 
     schedule: MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None = (
         None
     )
-    """Optional schedule at which the code is enabled."""
+    """Optional schedule for when the code is enabled."""
 
     notify_on_use: bool = False
     """Whether to notify the user's phone app when the code is used."""
@@ -466,7 +466,7 @@ class AccessCode(Mutable):
     """Whether the code is disabled."""
 
     device_id: str | None = field(default=None, repr=False)
-    """Unique identifier for the device the access code is associated with."""
+    """Unique identifier for the device that has the access code."""
 
     access_code_id: str | None = field(default=None, repr=False)
     """Unique identifier for the access code."""
@@ -514,7 +514,7 @@ class AccessCode(Mutable):
         )
 
     def _validate_code(self) -> None:
-        """Checks that ``code`` is one the lock will accept.
+        """Checks that the lock will accept ``code``.
 
         :raise pyschlage.exceptions.InvalidCodeError: When the code is not
             4 to 8 digits.
@@ -524,7 +524,7 @@ class AccessCode(Mutable):
         validate_code(self.code)
 
     def save(self):
-        """Commits changes to the access code.
+        """Saves changes to the access code.
 
         :raise pyschlage.exceptions.InvalidCodeError: When the code is not
             4 to 8 digits.
@@ -541,8 +541,8 @@ class AccessCode(Mutable):
         command = UPDATE_ACCESS_CODE if self.access_code_id else ADD_ACCESS_CODE
         resp = self._device.send_command(command, self.to_json())
 
-        # NOTE: We don't call self._update_with() here because the API only returns
-        # the accesscodeId field.
+        # NOTE: We do not call self._update_with() here, because the API
+        # returns only the accesscodeId field.
         resp_json = resp.json()
         if "accesscodeId" in resp_json:
             self.access_code_id = resp_json["accesscodeId"]

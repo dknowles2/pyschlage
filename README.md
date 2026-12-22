@@ -46,9 +46,9 @@ guest_code.delete()
 
 ### Asynchronous usage
 
-`pyschlage.aio` offers the same functionality to callers running inside an
-event loop. Its models are immutable snapshots and the client makes every
-request, so a method that changes a lock returns an updated snapshot.
+`pyschlage.aio` gives the same functions to code that runs in an event loop.
+Its models are immutable snapshots, and the client sends all requests. Thus,
+a method that changes a lock returns an updated snapshot.
 
 ```python
 import pyschlage.aio
@@ -72,14 +72,14 @@ async with pyschlage.aio.connect("username", "password") as schlage:
 
 ### Bluetooth LE (experimental)
 
-Locks also speak a Bluetooth LE protocol, which `pyschlage[ble]` implements.
-It works against real locks: a BE489WB and a BE499WB2 each ran the whole
-protocol, including locking the bolt and writing a setting. `PROTOCOL.md`
+The locks also use a Bluetooth LE protocol. `pyschlage[ble]` implements it.
+It works on real locks. On a BE489WB and a BE499WB2, it completed the full
+protocol, locked the bolt and wrote a setting. `PROTOCOL.md`
 records the protocol.
 
-If you have a lock, `scripts/ble_probe.py` walks the protocol a stage at a
-time and says which stage breaks. It is read-only unless you pass
-`--allow-state-change`.
+If you have a lock, `scripts/ble_probe.py` runs the protocol one stage at a
+time and tells you which stage fails. It does not change the lock unless you
+use `--allow-state-change`.
 
 ```sh
 uv run python scripts/ble_probe.py --list
@@ -98,8 +98,8 @@ from functools import partial
 
 import pyschlage.ble
 
-# `schlage` and `lock` come from `pyschlage.aio`, as above. The lock's session
-# tokens come from the cloud service; treat them as secrets.
+# `schlage` and `lock` come from `pyschlage.aio`, as above. The session tokens
+# of the lock come from the cloud service. Keep them secret.
 device = await pyschlage.ble.find_lock(lock)
 if device is None:
     raise RuntimeError("Lock not found. Is it awake and in range?")
@@ -149,7 +149,7 @@ $ pip install pyschlage
 
 ### Source code
 
-Pyschlage is actively developed on Github, where the code is [always available](https://github.com/dknowles2/pyschlage).
+Pyschlage is developed on GitHub, where the code is [always available](https://github.com/dknowles2/pyschlage).
 
 You can either clone the public repository:
 
@@ -163,7 +163,7 @@ Or download the latest [tarball](https://github.com/dknowles2/pyschlage/tarball/
 $ curl -OL https://github.com/dknowles2/pyschlage/tarball/main
 ```
 
-Once you have a copy of the source, you can embed it in your own Python package, or install it into your site-packages easily:
+When you have a copy of the source, you can put it in your own Python package, or install it into your site-packages:
 
 ```sh
 $ cd pyschlage
@@ -172,4 +172,4 @@ $ python -m pip install .
 
 ## Documentation
 
-API reference can be found on [Read the Docs](https://pyschlage.readthedocs.io)
+The API reference is on [Read the Docs](https://pyschlage.readthedocs.io).

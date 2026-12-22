@@ -14,9 +14,9 @@ from pyschlage.request import Request
 
 
 class StubAuth:
-    """An Auth that hands out tokens without talking to Cognito.
+    """An Auth that gives tokens without a connection to Cognito.
 
-    A rejected token is replaced by the next one numbered after it.
+    When a token is rejected, the next token has the next number.
     """
 
     def __init__(self) -> None:
@@ -40,7 +40,7 @@ class FakeService:
         self.content_type = "application/json"
         self.raw_body: bytes | None = None
         self.delay = 0.0
-        # Statuses to answer with first, one per request, before ``status``.
+        # Statuses to send first, one for each request, before ``status``.
         self.statuses: list[int] = []
         self.requests: list[dict[str, Any]] = []
 
@@ -235,8 +235,8 @@ class TestAlternateBaseUrl:
     async def test_request_base_url_wins(
         self, service: FakeService, transport: AiohttpTransport
     ) -> None:
-        # Point the transport's default at a host that does not exist, so a
-        # successful call can only have gone to the request's own base.
+        # Set the default root URL of the transport to a host that does not
+        # exist. Then a successful call must use the root URL of the request.
         real_base = transport._base_url
         transport._base_url = "http://127.0.0.1:1"
         service.body = {"CAT": "abcd"}

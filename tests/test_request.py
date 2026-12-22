@@ -25,6 +25,6 @@ class TestMintCat:
         assert req.base_url == request.CATSTAR_BASE_URL
 
     def test_base_url_has_no_trailing_slash(self) -> None:
-        # Request paths are joined onto the base with a "/", so a trailing
-        # slash here would produce a doubled one.
+        # Request paths are joined to the root URL with a "/". A "/" at the end
+        # of the root URL would give two.
         assert not request.CATSTAR_BASE_URL.endswith("/")

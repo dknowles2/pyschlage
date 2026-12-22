@@ -338,8 +338,8 @@ class TestLock:
     ) -> None:
         """Regression test for https://github.com/dknowles2/pyschlage/issues/303.
 
-        refresh() without include_access_codes=True should preserve any
-        previously fetched access codes rather than clearing them.
+        refresh() without include_access_codes=True must keep the access codes
+        from a previous fetch. It must not clear them.
         """
         lock = Lock.from_json(mock_auth, lock_json)
         assert access_code.access_code_id is not None
@@ -433,7 +433,7 @@ class TestLock:
     )
     def test_lock_selene(self, mock_auth, wifi_lock_json, device_type: str):
         # Selene locks are WiFi locks, so the lock state is written as an
-        # attribute rather than sent as a command.
+        # attribute, not sent as a command.
         initial_json = deepcopy(wifi_lock_json)
         initial_json["devicetypeId"] = device_type
         initial_json["attributes"]["lockState"] = 0
@@ -583,8 +583,8 @@ class TestLock:
         want_alarm: AlarmMode | None,
     ) -> None:
         lock = Lock.from_json(mock_auth, ble_lock_json)
-        # Note: even when error is present alongside a valid result dict,
-        # the app updates state from result rather than failing.
+        # Note: when the reply has an error and a valid result dict, the app
+        # updates the state from the result. It does not fail.
         mock_auth.request.return_value = Mock(
             json=Mock(
                 return_value={

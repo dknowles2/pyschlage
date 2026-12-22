@@ -1,18 +1,18 @@
 # Schlage protocol reference
 
-Developer notes on the protocols `pyschlage` speaks, derived by reverse
-engineering the **Schlage Home Android app, version 8.2.0**
-(`com.allegion.leopard`, decompiled with `jadx`). This is a reference for
-contributors; it is not part of the published API documentation.
+These are developer notes on the protocols that `pyschlage` uses. We got them
+by reverse engineering the **Schlage Home Android app, version 8.2.0**
+(`com.allegion.leopard`, decompiled with `jadx`). This document is for
+contributors. It is not part of the published API documentation.
 
-Everything below was read out of the app itself, except where the
-[Bluetooth LE](#bluetooth-le) section names another source. Where the app and
-`pyschlage` disagree, the app is treated as authoritative and the
-difference is called out as a gap.
+All of the data below comes from the app, except where the
+[Bluetooth LE](#bluetooth-le) section names a different source. Where the app
+and `pyschlage` do not agree, we treat the app as correct and record the
+difference as a gap.
 
-Internally Allegion calls the app "Leopard" and gives each lock platform a
-code name (Denali = Encode, Jackalope = Encode Plus, Walton = Sense Pro,
-WKD = Arrive, Selene = Gainsborough/Schlage Selene).
+Allegion uses the name "Leopard" for the app. Each lock platform also has a
+code name: Denali = Encode, Jackalope = Encode Plus, Walton = Sense Pro,
+WKD = Arrive, Selene = Gainsborough/Schlage Selene.
 
 ## Contents
 
@@ -43,27 +43,26 @@ WKD = Arrive, Selene = Gainsborough/Schlage Selene).
 
 ### Endpoints
 
-The app ships an unencrypted JSON config blob in `classes*.dex` naming four
-services:
+The app has a JSON configuration in `classes*.dex`. It is not encrypted. It
+names four services:
 
 | Name | Base URL | Purpose |
 | --- | --- | --- |
-| `thinCloud` | `https://api.allegion.yonomi.cloud/v1/` | The main device API. This is what `pyschlage.auth.BASE_URL` points at. |
-| `catStar` | `https://catstar.allegion.yonomi.cloud/v1/` | Mints a per-session Cloud Access Token for BLE connections. |
+| `thinCloud` | `https://api.allegion.yonomi.cloud/v1/` | The main device API. `pyschlage.auth.BASE_URL` points here. |
+| `catStar` | `https://catstar.allegion.yonomi.cloud/v1/` | Makes a new Cloud Access Token for one BLE session. |
 | `payloadService` | `https://factory.allegion.yonomi.cloud/v1/` | "Payload 0" factory provisioning data, used during commissioning. |
 | `firmwareService` | `https://api.allegionengage.com/api/` (version `3`) | Firmware manifests. |
 
 Authentication is AWS Cognito SRP against user pool `us-west-2_2zhrVs9d4`
-in `us-west-2`, exactly as `pyschlage.auth` implements it. Requests carry
-the Cognito access token as `Authorization: Bearer ...` plus a static
-`X-Api-Key`. The two `wss` endpoints additionally require
-`X-Web-Identity-Token: <Cognito ID token>` — see
+in `us-west-2`. `pyschlage.auth` does the same. Requests send the Cognito
+access token as `Authorization: Bearer ...` and a fixed `X-Api-Key`. The two
+`wss` endpoints also need `X-Web-Identity-Token: <Cognito ID token>`. See
 [Push updates](#push-updates).
 
-`pyschlage` only talks to `thinCloud`. The other three are unused.
+`pyschlage` uses only `thinCloud`. It does not use the other three.
 
-Paths seen in the app's Retrofit interfaces (`{...}` are path params; all
-are sent URL-encoded):
+These are the paths in the Retrofit interfaces of the app. `{...}` are path
+parameters. All are sent URL-encoded.
 
 ```
 GET    devices?archetype=lock
@@ -108,58 +107,59 @@ POST   catstar/{deviceId}            (catStar base URL)
 GET    devices?deviceType=&physicalId=   (payloadService base URL)
 ```
 
-`limit` is not optional in the app's interfaces: all three list endpoints
-that take it — access codes, fobs and logs — declare it as a plain `int`.
-For access codes the value is the lock's own capacity
-(`attributes.maxUserCodes`) when it reports one, otherwise a per-family
-constant: 250 for Arrive, Sense Pro and Selene, 100 for the rest of the
-Encode family, 30 for anything else. Fobs are always fetched with 250,
-and the log limit comes from a remote-config value. `pyschlage` sends the
-same `limit` when fetching access codes (`Lock.max_user_codes` when
-reported and positive, otherwise the per-family constant), and omits
-`limit` on `Lock.logs()` unless the caller passes one.
+In the interfaces of the app, `limit` is not optional. All three list
+endpoints that take it (access codes, fobs and logs) declare it as a plain
+`int`. For access codes, the value is the capacity of the lock
+(`attributes.maxUserCodes`) if the lock reports one. If not, the value is a
+constant for each family: 250 for Arrive, Sense Pro and Selene, 100 for the
+other Encode models, and 30 for all other locks. Fobs always use 250. The log
+limit comes from a remote configuration value. `pyschlage` sends the same
+`limit` for access codes: `Lock.max_user_codes` if it is reported and more
+than zero, or else the family constant. `Lock.logs()` sends no `limit` unless
+the caller gives one.
 
-Notes on paths `pyschlage` does not use:
+Notes on paths that `pyschlage` does not use:
 
-- The access-code **storage** endpoints are declared as a full REST CRUD
-  surface, but only the list `GET` has a caller in the app. The write
-  verbs — `POST`, `PUT`, `DELETE` — are dead code in 8.2.0. Both lock
-  families write through `devices/{id}/commands`, which is also what
-  `pyschlage` does; the storage `GET` is the one storage verb it uses.
+- The access-code **storage** endpoints have all the REST create, read,
+  update and delete methods. But only the list `GET` has a caller in the app.
+  The write methods (`POST`, `PUT`, `DELETE`) are dead code in 8.2.0. Both
+  lock families write through `devices/{id}/commands`, and `pyschlage` does
+  the same. The storage `GET` is the only storage method that `pyschlage`
+  uses.
 
-  The two families do not send the same body, though, and only one of the
-  two shapes matches `pyschlage`:
+  But the two families do not send the same body. Only one of the two
+  formats is the same as `pyschlage`:
 
   | Family | Builder | `data` |
   | --- | --- | --- |
-  | Denali and the rest of the WiFi-mode locks | `RemoteAccessCodeCommand` | a JSON record: `accessCode`, `accessCodeLength`, `friendlyName`, `disabled`, `notificationEnabled`, `activationSecs`, `expirationSecs`, `schedule1`/`schedule2`, and `accesscodeId` on an update |
-  | Sense and the legacy path | `RemoteCommand` | `CAT`, `userId`, `accessCodeLength`, and `accessCode` as a **CBOR command blob rendered as a hex string** (`AccessCodeCborCommandFactory.cborCommandForAccessCode`) |
+  | Denali and the other WiFi-mode locks | `RemoteAccessCodeCommand` | a JSON record: `accessCode`, `accessCodeLength`, `friendlyName`, `disabled`, `notificationEnabled`, `activationSecs`, `expirationSecs`, `schedule1`/`schedule2`, and `accesscodeId` on an update |
+  | Sense and the legacy path | `RemoteCommand` | `CAT`, `userId`, `accessCodeLength`, and `accessCode` as a **CBOR command blob written as a hex string** (`AccessCodeCborCommandFactory.cborCommandForAccessCode`) |
 
-  `AccessCode.to_json()` produces the first shape, so `pyschlage` matches
-  the WiFi family and not Sense. Two differences from the app within that
-  shape: the app omits `schedule1`/`schedule2` entirely unless the code
-  carries one, where `pyschlage` always sends an all-day `schedule1`;
-  and its delete sends `{accesscodeId}` alone, where `pyschlage` sends
-  the whole record.
-- `?async=true` returns an `AsyncRemoteCommandResponse` carrying an `id`;
-  the command's progress is then polled with
-  `POST devices/{id}/commands/{commandId}`. `pyschlage` only issues
+  `AccessCode.to_json()` makes the first format. Thus, `pyschlage` matches
+  the WiFi family, not Sense. In that format, there are two differences from
+  the app. First, the app sends `schedule1`/`schedule2` only if the code has
+  a schedule, but `pyschlage` always sends an all-day `schedule1`. Second, a
+  delete in the app sends only `{accesscodeId}`, but `pyschlage` sends the
+  full record.
+- `?async=true` returns an `AsyncRemoteCommandResponse` with an `id`. The app
+  then polls the status of the command with
+  `POST devices/{id}/commands/{commandId}`. `pyschlage` sends only
   synchronous commands.
-- `GET wss` / `GET users/wss` return `{clientId, wssUri, topics[], message}`
+- `GET wss` and `GET users/wss` return `{clientId, wssUri, topics[], message}`
   for the MQTT-over-WebSocket push channel. See
   [Push updates](#push-updates).
-- `clients` registers and deregisters the phone itself for push
-  notifications, and `notifications` has door-position and battery-life
-  variants beside the on-unlock one `pyschlage` uses. Both are phone-app
-  concerns with no library equivalent.
-- `invitations` and `devices/{id}/users/{userId}` are the sharing surface:
-  invite, revoke, change a user's role, remove their access.
-  `Lock.users` reads the result and nothing can change it — see #555.
+- `clients` registers and removes the phone for push notifications.
+  `notifications` has door-position and battery-life types, and also the
+  on-unlock type that `pyschlage` uses. These are for the phone app, and the
+  library has nothing that is the same.
+- `invitations` and `devices/{id}/users/{userId}` manage sharing: invite,
+  revoke, change the role of a user, and remove their access. `Lock.users`
+  reads the result, and nothing in `pyschlage` can change it. See #555.
 
 ### Device type IDs
 
-`devicetypeId` is a model prefix plus a transport suffix. The app matches
-with `contains()`, so suffixed IDs must be handled.
+`devicetypeId` is a model prefix and a transport suffix. The app matches with
+`contains()`, so code must accept IDs with a suffix.
 
 | Prefix | Product | Platform code name | `pyschlage.device.DeviceType` |
 | --- | --- | --- | --- |
@@ -175,100 +175,102 @@ with `contains()`, so suffixed IDs must be handled.
 | `sselent` | Schlage Selene Entrance (SSELENT) | Selene | `SCHLAGE_SELENE_ENTRANCE` |
 | `sselsec` | Schlage Selene Secure (SSELSEC) | Selene | `SCHLAGE_SELENE_SECURE` |
 
-Product names and model numbers are the app's own, from the
-`all_product_list_items` array. `be479` and `br400` are not in that list —
-Sense and the adapter are no longer offered for new installs. The app
-labels `br400` "Wi-Fi Adapter" throughout the UI; only its internal class
-name (`WebBridge`) and `DeviceType.BRIDGE` call it a bridge.
+The product names and model numbers come from the `all_product_list_items`
+array of the app. `be479` and `br400` are not in that list, because Schlage
+no longer offers Sense and the adapter for new installations. The app calls
+`br400` "Wi-Fi Adapter" in all of the UI. Only its internal class name
+(`WebBridge`) and `DeviceType.BRIDGE` call it a bridge.
 
-Full set of IDs observed:
+All IDs that we saw:
 `be459{,ble,wifi}`, `be479`, `be489{,ble,ble2,ble3,wb,wb2,wb3,wifi,wifi2,wifi3}`,
 `be499{,ble,ble2,wb,wb2,wifi,wifi2}`, `be889{,ble,wifi}`,
 `fe789{,ble,ble2,wb,wb2,wifi,wifi2}`, `gselent{,ble,wifi}`,
 `gselsec{,ble,wifi}`, `sselent{,ble,wifi}`, `sselsec{,ble,wifi}`.
 
-The suffix carries both transport and hardware generation. Generation 1
-uses a bare prefix for the family and `ble` / `wifi` for the transport;
-generations 2 and 3 ("McKinley" and "McKinley 2") substitute `wb<n>` for
-the bare form, giving `wb2` / `ble2` / `wifi2` and `wb3` / `ble3` /
-`wifi3`. Encode has three generations, Encode Plus and Encode Lever two,
-and the rest one. Sense has no suffixed forms at all: it is always
-`be479`.
+The suffix gives the transport and the hardware generation. Generation 1 uses
+the prefix with no suffix for the family, and `ble` / `wifi` for the
+transport. Generations 2 and 3 ("McKinley" and "McKinley 2") use `wb<n>` in
+place of the prefix with no suffix. This gives `wb2` / `ble2` / `wifi2` and
+`wb3` / `ble3` / `wifi3`. Encode has three generations. Encode Plus and
+Encode Lever have two. The other models have one. Sense has no suffixes. It
+is always `be479`.
 
-`be489wb`, `be499wb` and `fe789wb` — `wb` with no generation number —
-exist as constants but are referenced nowhere in 8.2.0 and no `DeviceType`
-value maps to them. What `wb` stands for is not established anywhere in
-the app; Schlage's retail SKU for the Encode deadbolt is BE489WB, and a
-live `be489wifi` reports `modelName` `BE489WB1 619`.
+`be489wb`, `be499wb` and `fe789wb` (`wb` with no generation number) are
+constants in 8.2.0, but no code uses them, and no `DeviceType` value maps to
+them. The app does not say what `wb` means. The Schlage retail SKU for the
+Encode deadbolt is BE489WB, and a real `be489wifi` reports `modelName`
+`BE489WB1 619`.
 
-The app distinguishes three predicates:
+The app has three different tests:
 
-- `isWifiLock()` — the model *family* has WiFi capability (`be459`,
-  `be489`, `be499`, `be889`, `fe789`, Selene). This is what
-  `pyschlage.lock.Lock._is_wifi_lock()` reimplements, and it matches.
-- `isRemote()` — the device is *currently* in WiFi mode, i.e. the suffix is
-  `wifi`. For `be479` it falls back to "has related devices" (a bridge).
-- `isBle()` — the suffix is `ble`, or for `be479`, no bridge is paired.
+- `isWifiLock()`: the model *family* can use WiFi (`be459`, `be489`,
+  `be499`, `be889`, `fe789`, Selene). `pyschlage.lock.Lock._is_wifi_lock()`
+  does the same test, and the results are the same.
+- `isRemote()`: the device is in WiFi mode *now*, which means that the
+  suffix is `wifi`. For `be479`, the test is "has related devices" (a
+  bridge).
+- `isBle()`: the suffix is `ble`. For `be479`, the test is "no paired
+  bridge".
 
-The Selene types are gated behind a `selene_lock` feature toggle, which is
-`false` in the shipped 8.2.0 config.
+A `selene_lock` feature toggle enables the Selene types. In the 8.2.0
+configuration, this toggle is `false`.
 
 ### Model capabilities
 
-Allegion groups the device types into families and gates features on the
-family, not on the individual type. The groupings are defined in
+Allegion puts the device types into families. A feature is enabled for a
+family, not for one device type. The families are defined in
 `utilities/sense_device_utilities/DeviceTypeUtilityKt`:
 
-| Predicate | Covers |
+| Test | Includes |
 | --- | --- |
-| `isDenaliFamilyLock` | every `be489` ID, all three generations |
-| `isJackalopeFamilyLock` | every `be499` ID |
-| `isEncodeLeverFamilyLock` | every `fe789` ID |
-| `isWKDLock` | every `be459` ID |
-| `isWaltonLock` | every `be889` ID |
-| `isSeleneFamilyLock` / `isSeleneLock` | every `gselent`, `gselsec`, `sselent`, `sselsec` ID |
+| `isDenaliFamilyLock` | all `be489` IDs, all three generations |
+| `isJackalopeFamilyLock` | all `be499` IDs |
+| `isEncodeLeverFamilyLock` | all `fe789` IDs |
+| `isWKDLock` | all `be459` IDs |
+| `isWaltonLock` | all `be889` IDs |
+| `isSeleneFamilyLock` / `isSeleneLock` | all `gselent`, `gselsec`, `sselent`, `sselsec` IDs |
 | `isSenseLock` | `be479` |
-| `isEncodeFamilyLock` | everything except `be479` and `br400` |
+| `isEncodeFamilyLock` | all IDs except `be479` and `br400` |
 | `isMckinleyLock` | the generation 2 and 3 IDs of Encode, Encode Plus and Encode Lever |
 
-These are transport-agnostic, which is not obvious from the code.
-`DeviceType.is()` special-cases the *base* enum value of each platform:
-`is(DENALI)` runs `isDenali()`, which is
-`this == DENALI || this == DENALI_BLE || this == DENALI_WIFI`. Only the
-explicitly suffixed enum values (`DENALI_BLE`, `DENALI_WIFI`, ...) fall
-through to plain equality. So `is(DENALI)` means "any first-generation
-Encode, whatever transport", while `is(DENALI_BLE)` means exactly
-`be489ble`. The `...BLELock` and `...WifiLock` predicates are built from
-the suffixed values and really are transport-specific.
+These tests do not depend on the transport. This is not clear from the code.
+`DeviceType.is()` has a special case for the *base* enum value of each
+platform. `is(DENALI)` runs `isDenali()`, which is
+`this == DENALI || this == DENALI_BLE || this == DENALI_WIFI`. Only the enum
+values with an explicit suffix (`DENALI_BLE`, `DENALI_WIFI`, ...) use a plain
+equality test. Thus, `is(DENALI)` means "any first-generation Encode, on any
+transport", and `is(DENALI_BLE)` means only `be489ble`. The `...BLELock` and
+`...WifiLock` tests use the values with a suffix, so they do depend on the
+transport.
 
-Feature gates found in the app. These are all app-side UI gating; the
-service itself accepts the write regardless, so a gate is evidence the
-lock will reject or ignore the setting, not proof of it:
+These are the feature gates in the app. All of them only change the app UI.
+The service accepts the write in all cases. Thus, a gate shows that the lock
+will probably reject or ignore the setting. It does not prove it:
 
 | Feature | Gate |
 | --- | --- |
-| One-touch locking (lock-and-leave) | Every family **except** Selene and Sense Pro |
-| Built-in alarm (mode + sensitivity) | Every family **except** Selene and Arrive |
+| One-touch locking (lock-and-leave) | All families **except** Selene and Sense Pro |
+| Built-in alarm (mode + sensitivity) | All families **except** Selene and Arrive |
 | Built-in alarm on/off toggle | Selene only, in place of the above |
-| Paging back through history | Encode, Encode Plus, Encode Lever, Arrive, Sense Pro — not Sense, not Selene |
+| Paging back through history | Encode, Encode Plus, Encode Lever, Arrive, Sense Pro (not Sense, not Selene) |
 | Linked locks (dual door) | Selene Secure always; Selene Entrance when `pairedLockStatus == 1` |
 | Variable-length access codes | `supportedFeatures.vlac >= 1`, **or** any Sense Pro |
 | Scheduled locking | `supportedFeatures.scheduledLocking >= 1`, and on Encode Plus also firmware major >= 4 |
 | Activity alarm, WiFi mode | `supportedFeatures.activityAlarm >= 1` |
 | Activity alarm, BLE mode | firmware major >= 11 on `be489ble`, >= 3 on `be489ble2` and `fe789ble2`, otherwise allowed |
 | WiFi firmware update command | `supportedFeatures.wifiUpdateCommand >= 1` |
-| Auto-lock delays | Per family, see [Auto-lock times](#auto-lock-times) |
+| Auto-lock delays | For each family, see [Auto-lock times](#auto-lock-times) |
 
-"vlac" is variable-length access code. Without it, every code on the lock
-is exactly `accessCodeLength` digits, chosen when the lock was
-commissioned ("All future access codes you create for this lock will be
-this length"); with it, each code may be 4 to 8 digits independently.
+"vlac" means variable-length access code. Without it, each code on the lock
+has exactly `accessCodeLength` digits. The user selects this length when the
+lock is commissioned ("All future access codes you create for this lock will
+be this length"). With it, each code can have 4 to 8 digits.
 
-`getWiFiLockListL()`, the list `isLockInWifiMode()` matches against, holds
-`be459wifi`, `be489wifi`, `be489wifi2`, `be489wifi3`, `be499wifi`,
+`isLockInWifiMode()` compares with the list from `getWiFiLockListL()`. This
+list has `be459wifi`, `be489wifi`, `be489wifi2`, `be489wifi3`, `be499wifi`,
 `be499wifi2`, `be889wifi`, `fe789wifi`, `fe789wifi2`, `gselentwifi` and
-`gselsecwifi` — the two Schlage-branded Selene WiFi IDs are missing, which
-looks like an oversight in the app rather than a protocol rule.
+`gselsecwifi`. The two Schlage-branded Selene WiFi IDs are not in the list.
+This is probably a mistake in the app, not a protocol rule.
 
 ### Device attributes
 
@@ -277,14 +279,15 @@ looks like an oversight in the app rather than a protocol rule.
 `connectivityUpdated`, `created`, `lastUpdated`, `lastPersisted`, `role`,
 `users[]`, `relatedDevices[]`, `attributes{}`.
 
-A live device document also repeats `CAT`, `SAT`, `macAddress`,
-`serialNumber` and `timezone` at the top level, alongside the copies
-inside `attributes`. `pyschlage.lock.Lock` reads `CAT` from the top level,
-which is why it finds it.
+A real device document also has `CAT`, `SAT`, `macAddress`, `serialNumber`
+and `timezone` at the top level, and the same values in `attributes`.
+`pyschlage.lock.Lock` reads `CAT` from the top level. This is why it finds
+it.
 
-`attributes` keys the app binds, with the `pyschlage.lock.Lock` field that
-exposes them. `Lock` reads every one of these from `attributes` except
-`modelName`, which it takes from the top level, and `CAT`, as noted above:
+These are the `attributes` keys that the app reads, and the
+`pyschlage.lock.Lock` field for each one. `Lock` reads all of these from
+`attributes`, except `modelName`, which it reads from the top level, and
+`CAT`, as given above:
 
 | Attribute | Type | `Lock` field |
 | --- | --- | --- |
@@ -318,56 +321,56 @@ exposes them. `Lock` reads every one of these from `attributes` except
 | `scheduleParams` | array | — |
 | `serialNumber` | str | `serial_number` |
 | `supportedFeatures` | object | `supported_features` |
-| `timezone` | double (offset, unit undetermined) | — |
+| `timezone` | double (offset, unit not known) | — |
 | `wifiFirmwareVersion` | str | `wifi_firmware_version` |
 | `M` | bool | — (app calls it `reachable`) |
 | `L` | long | — (app calls it `time`) |
 
 `supportedFeatures` is `{activityAlarm, scheduledLocking, vlac,
-wifiUpdateCommand}`, all int-booleans, each treated as "on" when `>= 1`
-and defaulted to `0` when absent. See
-[Model capabilities](#model-capabilities) for what each one gates.
-`Lock.supported_features` exposes them as a `SupportedFeatures` dataclass;
-they also appear in `get_diagnostics()`.
+wifiUpdateCommand}`. All are int booleans. Each one is "on" when it is
+`>= 1`, and is `0` when it is not present. See
+[Model capabilities](#model-capabilities) for what each one controls.
+`Lock.supported_features` gives them as a `SupportedFeatures` dataclass. They
+are also in `get_diagnostics()`.
 
-`accessCodeLength` **disagrees with the lock.** A live `be489wifi` reports
-`0` here while answering `4` to trait 5 attribute 15 over Bluetooth, which
-is the read the app itself uses to parse access codes, and both codes on
-that lock are four digits. So the cloud copy is not reporting the lock's
-configured length, and `0` should not be read as "variable because `vlac`
-is set" — that was an inference the radio contradicts. The app's own
-parser treats `-1` as a separate "not set" sentinel. `pyschlage` maps
-non-positive sentinel values (`<= 0`, i.e. `0` and `-1`) to `None` on
+**`accessCodeLength` does not agree with the lock.** A real `be489wifi`
+reports `0` here. Over Bluetooth, the same lock reports `4` for trait 5
+attribute 15. The app uses this Bluetooth read to parse access codes, and
+both codes on that lock have four digits. Thus, the cloud value is not the
+length that is set on the lock. Do not read `0` as "variable because `vlac`
+is set". We thought that before, but the Bluetooth read shows that it is
+wrong. The parser of the app uses `-1` as a separate "not set" value.
+`pyschlage` changes the values `<= 0` (`0` and `-1`) to `None` on
 `Lock.access_code_length`.
 
-Real API responses also contain attributes the app does not bind
+Real API responses also have attributes that the app does not read
 (`actAlarmState`, `actuationCurrentMax`, `alarmState`, `batteryChangeDate`,
 `batterySaverConfig`, `batterySaverState`, `diagnostics`, `firmwareUpdate`,
 `homePosCurrentMax`, `mode`, `periodicDeepQueryTimeSetting`, `psPollEnabled`,
-`wifiRssi`, `adminOnlyEnabled`, `hardwareVersion`, `profileVersion`). All
-but `diagnostics` are listed in `Lock.get_diagnostics()`'s allowlist.
-`diagnostics` is redacted except for its `noLoadVoltage`, `filterVoltage`
-and `currentVoltage` readings, since the rest of it churns on every pushed
+`wifiRssi`, `adminOnlyEnabled`, `hardwareVersion`, `profileVersion`). All of
+them except `diagnostics` are in the allowlist of `Lock.get_diagnostics()`.
+`diagnostics` is redacted, except for its `noLoadVoltage`, `filterVoltage`
+and `currentVoltage` values, because the other values change in each pushed
 message (see [Push updates](#push-updates)). The voltages are integers,
-almost certainly millivolts (5319 on an Encode with four NiMH AA cells,
-about 1.33 V per cell); `battery_voltage` exposes `noLoadVoltage`, the
-reading taken with the motor idle. `batteryLevel` is unreliable with NiMH
-cells, which is why the voltage is useful.
+almost certainly in millivolts (5319 on an Encode with four NiMH AA cells,
+about 1.33 V for each cell). `battery_voltage` gives `noLoadVoltage`, which
+the lock measures when the motor is stopped. `batteryLevel` is not reliable
+with NiMH cells, so the voltage is useful.
 
-`timezone`'s unit is unresolved, which is why `Lock` does not expose it.
-Values seen are `-16` and `-20` on Encode locks and `-60` on a Sense.
-Quarter-hour offsets would fit the first two (-4 h, -5 h) but not the
-third (-15 h). The app gets the value as far as the schedule parser — it
-is handed to `AccessCodeCborParser.parse`, forwarded to
-`Schedule.parseScheduleData` and stored on the schedule as `mTimezone` —
-and then drops it: `Schedule.getBytes()`, which is what a schedule is
-compared and written back by, leaves it out, and `getTimezone()` has no
-callers. So the app shows it was meant as an offset applied to a
-schedule's wall-clock hours, and still never applies one.
+We do not know the unit of `timezone`, so `Lock` does not give it. We saw
+the values `-16` and `-20` on Encode locks and `-60` on a Sense. Quarter-hour
+offsets agree with the first two values (-4 h, -5 h), but not with the third
+(-15 h). The app gives the value to the schedule parser:
+`AccessCodeCborParser.parse` gives it to `Schedule.parseScheduleData`, which
+stores it on the schedule as `mTimezone`. Then the app does not use it.
+`Schedule.getBytes()` leaves it out, and the app uses that method to compare
+and write back a schedule. `getTimezone()` has no callers. Thus, the app
+shows that the value is an offset for the clock hours of a schedule, but the
+app never applies it.
 
-Writes go through `PUT devices/{id}` with `{"attributes": {...}}` and the
-response is the full updated device, which is how
-`pyschlage.lock.Lock._put_attributes` works.
+Writes use `PUT devices/{id}` with `{"attributes": {...}}`. The response is
+the full updated device. `pyschlage.lock.Lock._put_attributes` works in this
+way.
 
 ### Enumerations
 
@@ -381,32 +384,33 @@ LockMode         0 UNKNOWN, 1 SCHLAGE, 2 HOMEKIT, 3 SIMULTANEOUS
 ```
 
 `pyschlage` maps `LOCKED` and `DEADLOCKED` to locked, `UNLOCKED` and
-`PASSAGE_MODE` to unlocked, `JAMMED` and `MOTOR_JAMMED` to jammed, and
-`UNKNOWN`, `INVALID` and an absent `lockState` to `None` for both
-`is_locked` and `is_jammed`.
+`PASSAGE_MODE` to unlocked, and `JAMMED` and `MOTOR_JAMMED` to jammed.
+`UNKNOWN`, `INVALID` and a missing `lockState` give `None` for `is_locked`
+and `is_jammed`.
 
-`SenseDeviceAttributes.Model` enumerates four `modelName` values —
-`BE479CAM619`, `BE479CEN619`, `BE489CAM619`, `BE489CEN619` — and maps
-anything else to `INVALID`. That is not the set of values that occur: a
-live `be489wifi` reports `BE489WB1 619`. Separately,
-`isValidModelName()`, used when parsing a commissioning QR code, accepts
-any string containing `be489`, `be499`, `fe789`, `be459` or `be889`.
+`SenseDeviceAttributes.Model` has four `modelName` values (`BE479CAM619`,
+`BE479CEN619`, `BE489CAM619`, `BE489CEN619`) and maps all other values to
+`INVALID`. These are not all the values that occur. A real `be489wifi`
+reports `BE489WB1 619`. Also, `isValidModelName()`, which the app uses to
+parse a commissioning QR code, accepts all strings that contain `be489`,
+`be499`, `fe789`, `be459` or `be889`.
 
 ### Remote commands
 
 `POST devices/{id}/commands` with `{"name": <command>, "data": {...}}`.
-The `RemoteCommand` model also has a top-level `deviceId` and `commandId`
-beside `name` and `data`; neither is set by any of its factory methods.
+The `RemoteCommand` model also has a top-level `deviceId` and `commandId`,
+next to `name` and `data`. None of its factory methods set them.
 
-The command vocabulary (`enums/RemoteCommandType`, except where noted):
+The commands (`enums/RemoteCommandType`, except where the table says
+differently):
 
 | Command | Notes |
 | --- | --- |
-| `changelockstate` | Used by `pyschlage` for non-WiFi-family locks, i.e. whenever `Lock._is_wifi_lock()` is false: Sense, the adapter, and any unrecognized `devicetypeId`. WiFi-family locks are toggled with `PUT devices/{id}` instead. |
+| `changelockstate` | `pyschlage` uses this for locks that are not in the WiFi family, which means each time that `Lock._is_wifi_lock()` is false: Sense, the adapter, and all unknown `devicetypeId` values. For WiFi-family locks, `pyschlage` uses `PUT devices/{id}`. |
 | `getaccesscodes` | |
-| `addaccesscode` | Used by `pyschlage`. |
-| `updateaccesscode` | Used by `pyschlage`. |
-| `deleteaccesscode` | Used by `pyschlage`. |
+| `addaccesscode` | `pyschlage` uses this. |
+| `updateaccesscode` | `pyschlage` uses this. |
+| `deleteaccesscode` | `pyschlage` uses this. |
 | `deleteallaccesscodes` | |
 | `gethistory` | |
 | `clearhistory` | |
@@ -417,22 +421,21 @@ The command vocabulary (`enums/RemoteCommandType`, except where noted):
 | `fwupdatebridge` | |
 | `deletebridge` | |
 | `getcredential` / `addcredential` / `updatecredential` / `deletecredential` / `deleteallcredential` | Key fobs and other credentials. |
-| `updatefob` / `deletefob` / `deleteallfobs` | Fob-specific aliases. **Not** in `RemoteCommandType`: `updatefob` is a field default on `CredentialRequest`, and the other two are string constants in `UsefulConstants`. |
+| `updatefob` / `deletefob` / `deleteallfobs` | Other names for fob commands. These are **not** in `RemoteCommandType`. `updatefob` is a field default on `CredentialRequest`, and the other two are string constants in `UsefulConstants`. |
 
-`data` fields seen across command bodies: `accessCode`, `accessCodeLength`,
+`data` fields that we saw in command bodies: `accessCode`, `accessCodeLength`,
 `CAT`, `SAT`, `delayUpdate`, `deviceId`, `devicetypeId`,
 `firmwareVersionURL`, `state`, `macAddress`, `numberOfRecords`,
 `physicalId`, `startEpoch`, `userId`, `UUID`.
 
-Every command the app aims at a lock carries `CAT` and `userId`, and most
-also carry `deviceId`; `pinglock` and `pingbridge` send an empty `data`.
-The `CAT` the app sends comes from `attributes.CAT`. A device response
-carries the same value at the top level as well, which is the copy
-`pyschlage` reads.
+All commands that the app sends to a lock have `CAT` and `userId`, and most
+also have `deviceId`. `pinglock` and `pingbridge` send an empty `data`. The
+app gets the `CAT` from `attributes.CAT`. A device response also has the same
+value at the top level, and `pyschlage` reads that copy.
 
-Before sending `changelockstate`, the app re-fetches the device if its
-last sync is more than an hour old, and sends the command with the `CAT`
-from that response:
+Before the app sends `changelockstate`, it fetches the device again if the
+last sync is more than one hour old. Then it sends the command with the
+`CAT` from that response:
 
 ```java
 (getSenseDevice().lastSynced() == Instant.MAX
@@ -442,66 +445,65 @@ from that response:
     : DeviceApiService.getLockRx(getDeviceId(getSenseDevice())).doOnSuccess(...)
 ```
 
-There is no CAT *refresh* request — see
-[Session establishment](#session-establishment) — so this is the app
-re-reading a token it already has rather than minting a new one. It is
-the only place anything in the app treats a `CAT` as perishable.
+There is no request that *refreshes* a CAT (see
+[Session establishment](#session-establishment)). Thus, here the app reads a
+token that it already has again. It does not get a new one. This is the only
+place in the app that treats a `CAT` as a value that can expire.
 
 The synchronous response is
 `{"result": <any>, "error": {"statusCode": int, "message": str}}`.
 
-For `changelockstate` the `result` is the resulting state, deserialized
-either as a device-attributes object or as `LockUnlockResponseData`
-(`state`, `batteryLevel`, `alarmEnabled`, `updatedTime`), and both the
-app and `pyschlage` update the device state (`is_locked`, `is_jammed`,
-`battery_level`, `alarm_mode`) from it. What the app does **not** do is
-treat a present `error` as a failure on its own: it reads `error` only
-to build an exception message for the case where `result` is missing.
-When `result` is absent, `pyschlage` leaves the lock's state untouched
-and raises `UnknownError` carrying `error.message` if present.
+For `changelockstate`, the `result` is the new state. The app reads it as a
+device-attributes object or as `LockUnlockResponseData` (`state`,
+`batteryLevel`, `alarmEnabled`, `updatedTime`). The app and `pyschlage` both
+update the device state (`is_locked`, `is_jammed`, `battery_level`,
+`alarm_mode`) from it. The app does **not** treat an `error` as a failure
+only because it is present. It reads `error` only to make an exception
+message when there is no `result`. When there is no `result`, `pyschlage`
+does not change the state of the lock. It raises `UnknownError` with
+`error.message`, if there is one.
 
 ### Access codes
 
-`GET devices/{id}/storage/accesscode/` returns objects with:
+`GET devices/{id}/storage/accesscode/` returns objects with these fields:
 
 | Field | Type |
 | --- | --- |
 | `accesscodeId` | str (UUID) |
 | `friendlyName` | str |
-| `accessCode` | number, rendered zero-padded to `accessCodeLength` |
+| `accessCode` | number, shown with leading zeros to `accessCodeLength` digits |
 | `accessCodeLength` | int |
 | `accessCodeSource` | int |
 | `disabled` | bool / int |
-| `activationSecs` | lock-local wall-clock seconds since `1970-01-01 00:00:00`, `0` means "no start" |
-| `expirationSecs` | lock-local wall-clock seconds since `1970-01-01 00:00:00`, `0xFFFFFFFF` means "no end" |
+| `activationSecs` | local clock time of the lock in seconds since `1970-01-01 00:00:00`, `0` means "no start" |
+| `expirationSecs` | local clock time of the lock in seconds since `1970-01-01 00:00:00`, `0xFFFFFFFF` means "no end" |
 | `schedule1`, `schedule2` | `{daysOfWeek, startHour, startMinute, endHour, endMinute}` |
 
-`activationSecs` and `expirationSecs` are **not** true UTC epoch instants:
-as observed across Schlage app/lock captures in EST (#607) and PST (#355),
-they encode the lock's local wall-clock date and time as if it were UTC
-(i.e. `calendar.timegm` of the naive local time, with no timezone offset or
-DST rules), matching how `schedule1`/`schedule2` store lock-local hours and
-minutes. Physical lock behavior on DST gap or repeated-hour timestamps has
-not been tested. `pyschlage.code.TemporarySchedule` accordingly stores naive
-lock-local datetimes and provides `from_aware()` / `to_aware()` for
-converting with a known lock timezone.
+`activationSecs` and `expirationSecs` are **not** real UTC epoch times. We
+compared captures of the Schlage app and lock in EST (#607) and PST (#355).
+They contain the local date and clock time of the lock as if it were UTC.
+This is `calendar.timegm` of the naive local time, with no timezone offset
+or DST rules. `schedule1`/`schedule2` also store the local hours and minutes
+of the lock. We have not tested how the lock operates with a time in the DST
+gap or in a repeated hour. Thus, `pyschlage.code.TemporarySchedule` stores
+naive local datetimes of the lock. It has `from_aware()` and `to_aware()` to
+convert with a known lock timezone.
 
-`daysOfWeek` is a hex-string bitmask; bit 6 (`0x40`) is Sunday through bit 0
-(`0x01`) Saturday, so `"7F"` is every day. `pyschlage.code.DaysOfWeek`
-matches this.
+`daysOfWeek` is a hex-string bitmask. Bit 6 (`0x40`) is Sunday, through bit 0
+(`0x01`), which is Saturday. Thus, `"7F"` is all days.
+`pyschlage.code.DaysOfWeek` does the same.
 
-Write bodies additionally carry `notificationEnabled` (int bool). The
-notification itself is a separate object — see below.
+Write bodies also have `notificationEnabled` (int bool). The notification is
+a separate object. See below.
 
-`accessCodeSource` is not modelled by `pyschlage`.
+`pyschlage` does not model `accessCodeSource`.
 
 ### Credentials (key fobs)
 
-`GET devices/{id}/storage/fob/?limit=N` returns credential objects, a
-superset of access codes: all the access-code fields plus `credential`,
-`credentialLength`, `credType` (int) and `fobId`. Writes go through the
-`*credential` / `*fob` remote commands. `pyschlage` has no credential
-support at all.
+`GET devices/{id}/storage/fob/?limit=N` returns credential objects. They have
+all the access-code fields, and also `credential`, `credentialLength`,
+`credType` (int) and `fobId`. Writes use the `*credential` / `*fob` remote
+commands. `pyschlage` does not support credentials.
 
 ### Logs
 
@@ -515,13 +517,13 @@ support at all.
 | `createdAt` | ISO 8601 str |
 | `updatedAt` | ISO 8601 str |
 | `timestamp` | str |
-| `message` | object **or** the literal string `"RESET_LOGS"` |
+| `message` | object **or** the string `"RESET_LOGS"` |
 
 When `message` is an object:
 
 | Field | Type |
 | --- | --- |
-| `eventCode` | int, see table below |
+| `eventCode` | int, see the table below |
 | `action` | int: `-1` unknown, `0` read, `1` action, `4` cleared |
 | `accessorUuid` | str, `ffffffff-...` when not applicable |
 | `keypadUuid` | str, `ffffffff-...` when not applicable |
@@ -529,25 +531,25 @@ When `message` is an object:
 | `linkedDeviceSn` | str |
 | `secondsSinceEpoch` | int |
 
-`message` is deserialized by a custom adapter: the string `"RESET_LOGS"`
-is turned into an entry with `action = cleared` and no event code.
-`pyschlage.log.LockLog.from_json` maps it to event code 24
-(`LOGS_CLEARED`) and action 4 (`LOG_ACTION_CLEARED`); `LockLog.event_code`
-is `-1` (`UNKNOWN_EVENT_CODE`) and `LockLog.action` is `-1`
-(`UNKNOWN_ACTION`) for any other non-object `message`.
+A custom adapter reads `message`. It changes the string `"RESET_LOGS"` into
+an entry with `action = cleared` and no event code.
+`pyschlage.log.LockLog.from_json` maps it to event code 24 (`LOGS_CLEARED`)
+and action 4 (`LOG_ACTION_CLEARED`). For all other `message` values that are
+not objects, `LockLog.event_code` is `-1` (`UNKNOWN_EVENT_CODE`) and
+`LockLog.action` is `-1` (`UNKNOWN_ACTION`).
 
-The app carries **two** names for each event code: an internal enum
-identifier (`LockLog.Event`) and a user-facing string, chosen from
-`res/raw/wifi_lock_log_messages.json` or `res/raw/ble_lock_log_messages.json`
-depending on the lock's transport. `pyschlage.log.LOG_EVENT_TYPES` covers
-exactly the same set of codes, but its strings follow neither name
-consistently: 61 of the 85 are the sentence-cased enum identifier, 14 are
-the WiFi display string instead (5, 12, 13, 33, 47, 66, 67, 71, 72, 74,
-75, 81, 82, 83 — e.g. 5 `LOCKED_BY_SCHLAGE_BUTTON` is "Locked by 1-touch
-locking"), and 10 are neither (34, 46, 64, 65, 68, 69, 70, 73, 84,
-85 — e.g. 73 `DPS_ERROR` is "Door position sensor faulty", displayed as
-"DPS Faulty"). Treat `LockLog.event_code` as the stable identifier and
-`LockLog.message` as a convenience string.
+The app has **two** names for each event code: an internal enum name
+(`LockLog.Event`) and a string for the user. The string comes from
+`res/raw/wifi_lock_log_messages.json` or `res/raw/ble_lock_log_messages.json`,
+as the transport of the lock requires. `pyschlage.log.LOG_EVENT_TYPES` has
+the same set of codes. But its strings do not follow one of the two names
+consistently. 61 of the 85 are the enum name in sentence case. 14 are the
+WiFi display string (5, 12, 13, 33, 47, 66, 67, 71, 72, 74, 75, 81, 82, 83;
+for example, 5 `LOCKED_BY_SCHLAGE_BUTTON` is "Locked by 1-touch locking").
+10 are neither (34, 46, 64, 65, 68, 69, 70, 73, 84, 85; for example, 73
+`DPS_ERROR` is "Door position sensor faulty", but the app shows
+"DPS Faulty"). Use `LockLog.event_code` as the stable identifier, and use
+`LockLog.message` only as a helpful string.
 
 | Code | App enum | WiFi display string | BLE display string |
 | --- | --- | --- | --- |
@@ -636,16 +638,16 @@ locking"), and 10 are neither (34, 46, 64, 65, 68, 69, 70, 73, 84,
 | 85 | `DUAL_DOOR_UNPAIRED` | `%1$s` unlinked from `%2$s` | |
 | 255 | `HISTORY_CLEARED` | Unknown | |
 
-A blank BLE cell means the BLE string is the same as the WiFi one; `—`
-means the code has no BLE mapping. Note that 24 (`ALL_LOGS_CLEARED`), not
-255, is what the app shows for a cleared history; 255 renders as "Unknown".
+An empty BLE cell means that the BLE string is the same as the WiFi string.
+`—` means that the code has no BLE string. For a cleared history, the app
+shows 24 (`ALL_LOGS_CLEARED`), not 255. The app shows 255 as "Unknown".
 
 ### Notifications
 
 `GET notifications?deviceId={id}` returns
 `{notificationId, userId, deviceId, devicetypeId, notificationDefinitionId,
-active, filterValue, createdAt, updatedAt}`. `notificationDefinitionId`
-values in 8.2.0:
+active, filterValue, createdAt, updatedAt}`. The `notificationDefinitionId`
+values in 8.2.0 are:
 
 | Definition ID | `pyschlage.notification` constant |
 | --- | --- |
@@ -660,49 +662,49 @@ values in 8.2.0:
 | `ondooropenedlocklocked` | `ON_DOOR_OPENED_LOCK_LOCKED` |
 | `ondooropenedlockdeadlocked` | `ON_DOOR_OPENED_LOCK_DEADLOCKED` |
 
-`pyschlage.notification.OFFLINE_24_HOURS` (`offline24hours`) does **not**
-appear anywhere in the 8.2.0 APK. It may be server-side only, iOS-only, or
-removed; it is kept because removing it would be a breaking change.
+`pyschlage.notification.OFFLINE_24_HOURS` (`offline24hours`) is **not** in
+the 8.2.0 APK. It is possibly only on the server, only on iOS, or removed. We
+keep it, because its removal would be a breaking change.
 
-The `"{user_id}_{access_code_id}"` notification ID convention
-`pyschlage.lock.Lock.get_access_codes` relies on is confirmed by the
-template string `{{user-id}}_` in the app.
+`pyschlage.lock.Lock.get_access_codes` expects notification IDs in the
+format `"{user_id}_{access_code_id}"`. The template string `{{user-id}}_` in
+the app confirms this format.
 
 ### Auto-lock times
 
-The app offers a different set of auto-lock delays per model, read from
-`res/values/arrays.xml`:
+The app shows a different set of auto-lock delays for each model. They come
+from `res/values/arrays.xml`:
 
-| Array | Chosen for | Seconds |
+| Array | Used for | Seconds |
 | --- | --- | --- |
 | `auto_lock_keys_sense` | Sense | 0, 15, 30, 60, 120, 240 |
 | `auto_lock_keys_encode_plus` | Encode Plus | 0, 15, 30, 60, 120, 240, 300 |
 | `auto_lock_non_deadbolt_keys` | Encode Lever | 0, 5, 15, 30, 60, 120, 240, 360, 600 |
 | `auto_lock_wkd_keys` | Arrive | 0, 15, 30, 60, 120, 240, 360, 600 |
 | `auto_lock_walton_keys` | Sense Pro | 0, 30, 60, 120, 300, 600, 900, 1800 |
-| `auto_lock_keys` | everything else: Encode, Selene | 0, 15, 30, 60, 120, 240, 360, 600 |
+| `auto_lock_keys` | all other models: Encode, Selene | 0, 15, 30, 60, 120, 240, 360, 600 |
 
-`LockSettingsViewModel.autoLockKeysForLockType()` picks in that order and
-falls through to `auto_lock_keys`, so Encode and the Selene types share
-the default list. The matching `auto_lock_*_values` arrays hold the
-display labels, not the values written to the lock; the `*_keys` arrays
-are the seconds.
+`LockSettingsViewModel.autoLockKeysForLockType()` checks the models in that
+order. If no model matches, it uses `auto_lock_keys`. Thus, Encode and the
+Selene types use the default list. The related `auto_lock_*_values` arrays
+hold the display labels, not the values written to the lock. The `*_keys`
+arrays hold the seconds.
 
-`pyschlage.lock.AUTO_LOCK_TIMES` is the union of all six,
+`pyschlage.lock.AUTO_LOCK_TIMES` has the values of all six lists,
 `(0, 5, 15, 30, 60, 120, 240, 300, 360, 600, 900, 1800)`.
-`set_auto_lock_time()` validates against the per-model list matching the
-lock's `device_type` prefix, falling back to `AUTO_LOCK_TIMES` for
-unrecognized device types.
+`set_auto_lock_time()` checks the value against the list for the
+`device_type` prefix of the lock. For unknown device types, it uses
+`AUTO_LOCK_TIMES`.
 
 ### Push updates
 
 The app subscribes to MQTT over WebSockets (`rx/mqtt`,
-`remote/SenseDeviceMqttConnectionManager`) and refreshes device state
-from the pushed messages instead of polling.
+`remote/SenseDeviceMqttConnectionManager`). It updates the device state from
+the pushed messages. It does not poll.
 
-Unlike the rest of this document, this section has been **checked
-against a live account** (one `be489wifi`), so where the app's code and
-the service disagree, what the service actually did is recorded.
+The rest of this document comes from the app. This section is different: we
+**tested it on a real account** (one `be489wifi`). Where the code of the app
+and the service do not agree, this section records what the service did.
 
 #### Getting connection details
 
@@ -715,19 +717,19 @@ Both endpoints return the same `Topics` object:
 | Endpoint | App method | Scope |
 | --- | --- | --- |
 | `GET wss?deviceId={id}` | `topicsFor(device)` | One lock. |
-| `GET users/wss` | `topicsForUser()` | The whole account. This is the path the app uses. |
+| `GET users/wss` | `topicsForUser()` | The full account. The app uses this path. |
 
-Both are called through `getApiWithIdToken()`, which adds
-**`X-Web-Identity-Token: <Cognito ID token>`** on top of the usual
-`Authorization: Bearer <access token>`. These are the only two paths in
-the API that need more than the access token.
+The app calls both through `getApiWithIdToken()`. This adds
+**`X-Web-Identity-Token: <Cognito ID token>`** to the usual
+`Authorization: Bearer <access token>`. These are the only two paths in the
+API that need more than the access token.
 
-`GET users/wss` returning HTTP 400 is expected and retried
-(`DeviceApiService.handleTopicsForUserResponse`); the app treats any
-other status as fatal. A `Topics` with an empty `wssUri` or `clientId`
-is rejected before connecting (`validateTopics`).
+The app expects that `GET users/wss` can return HTTP 400, and tries again
+(`DeviceApiService.handleTopicsForUserResponse`). The app treats all other
+error statuses as fatal. Before it connects, it rejects a `Topics` with an
+empty `wssUri` or `clientId` (`validateTopics`).
 
-Observed from `GET users/wss`:
+What `GET users/wss` returned:
 
 ```
 clientId: <the account's user id, verbatim>
@@ -735,21 +737,22 @@ wssUri:   wss://<prefix>-ats.iot.us-west-2.amazonaws.com/mqtt?<7 SigV4 params>
 topics:   ["thincloud/users/<user id>/devices/#"]
 ```
 
-**The account-wide endpoint returns a single MQTT wildcard**, not the
-`reported` / `desired` / `delta` triple. Filtering the topic list by kind
-therefore matches nothing and subscribes to nothing. The app agrees:
-`Topics.reportedTopics()`, which `connectForMultipleDevices()` passes to
-`subscribe()`, returns the list **unfiltered** — only the singular
-`reportedTopic()` / `desiredTopic()` / `deltaTopic()` accessors match by
-substring, and those serve the per-device endpoint. Subscribe to
-everything the service returns.
+**The account endpoint returns one MQTT wildcard**, not the `reported` /
+`desired` / `delta` set of three. If you filter the topic list by type, you
+get no topics and subscribe to nothing. The app does the same as the
+service. `Topics.reportedTopics()`, which `connectForMultipleDevices()`
+gives to `subscribe()`, returns the list **with no filter**. Only the
+`reportedTopic()` / `desiredTopic()` / `deltaTopic()` methods (one topic
+each) match by substring, and they are for the per-device endpoint.
+Subscribe to all topics that the service returns.
 
-Because the wildcard covers `devices/#`, one subscription covers every
-device on the account.
+The wildcard includes `devices/#`, so one subscription receives updates for
+all devices on the account.
 
 #### Connecting
 
-Paho MQTT via `MqttAndroidClient(context, wssUri, clientId, MemoryPersistence)`:
+The app uses Paho MQTT through
+`MqttAndroidClient(context, wssUri, clientId, MemoryPersistence)`:
 
 | Setting | Value |
 | --- | --- |
@@ -760,152 +763,154 @@ Paho MQTT via `MqttAndroidClient(context, wssUri, clientId, MemoryPersistence)`:
 | Connection timeout | 0 |
 | Subscribe QoS | 0 |
 
-The `wssUri` is pre-signed, so it is time limited; with automatic
-reconnect off, a long-lived consumer has to re-fetch `Topics` and
-reconnect. Retained and duplicate messages are dropped
-(`RxMqtt.messageArrived`) — they are not fresh state.
+The `wssUri` is pre-signed, so it expires after some time. Automatic
+reconnect is off. Thus, a client that stays connected for a long time must
+fetch `Topics` again and connect again. The app discards retained and
+duplicate messages (`RxMqtt.messageArrived`), because they are not current
+state.
 
-Subscribe only once the broker has accepted the connection. Sending
-SUBSCRIBE before CONNACK is processed appears to succeed and then
-delivers nothing.
+Subscribe only after the broker accepts the connection. If you send
+SUBSCRIBE before CONNACK is processed, the subscribe seems to succeed, but
+you receive no messages.
 
-#### One consumer per account
+#### One client per account
 
-`clientId` is the account's **user id**, identical on every request. MQTT
-brokers evict an existing session when a new connection presents the same
-client id, so only one push consumer per account can be connected at a
-time, and a second one takes over rather than sharing.
+`clientId` is the **user id** of the account, and it is the same on each
+request. When a new connection uses the same client id, an MQTT broker
+closes the existing session. Thus, only one push client for each account can
+be connected at a time. A second client replaces the first. They do not
+share the connection.
 
-The Schlage Home phone app is such a consumer. Observed with the app open
-on the account owner's phone: the app and a second client disconnected
-each other roughly every 7 seconds, each reconnecting about 1.4 seconds
-later, until the app's session went away — 9 cycles over about a minute,
-then a stable connection. Updates are still delivered in the gaps. This
-is the mechanism behind the one-subscription-per-account behaviour, and
-it means push alone is not a reliable substitute for polling: it degrades
-whenever anyone in the household opens the app.
+The Schlage Home phone app is such a client. We opened the app on the phone
+of the account owner. The app and a second client disconnected each other
+about every 7 seconds, and each connected again about 1.4 seconds later.
+This continued until the session of the app closed: 9 cycles in about one
+minute, and then the connection was stable. Updates still arrived between
+the disconnects. This is the cause of the one-subscription-per-account
+limit. It also means that push alone cannot replace polling, because push
+becomes less reliable each time a person in the household opens the app.
 
 #### Messages
 
-Published to `thincloud/users/{user_id}/devices/{device_id}` — note there
-is no `/reported` suffix on the wildcard feed. Payload:
+The service publishes to `thincloud/users/{user_id}/devices/{device_id}`.
+On the wildcard feed, there is no `/reported` suffix. Payload:
 
 ```
 {"reported": { ...device document... }}
 ```
 
-The inner document is a **complete** device document, the same shape as
+The inner document is a **full** device document, in the same format as
 `GET devices/{device_id}`: `deviceId`, `devicetypeId`, `name`,
 `modelName`, `physicalId`, `serialNumber`, `macAddress`, `timezone`,
 `connected`, `connectivityUpdated`, `users`, `relatedDevices`, `CAT`,
-`SAT` and a full `attributes` map. Observed size: ~2.8 KB.
+`SAT` and a full `attributes` map. Size that we saw: about 2.8 KB.
 
-Three traps:
+Three problems to know:
 
-- **`name` and `modelName` are the device's own**, not the user's. A lock
-  the REST API reports as `name` "Back Door" and `modelName`
-  "BE489WB1 619" reports itself as "Encode" and "BE489WB". Applying a
-  pushed document verbatim clobbers what the user configured.
-- **The payload contains the device's `CAT` and `SAT` tokens**, and the
-  `CAT` differs in every message. Anything that logs these payloads is
-  logging credentials.
-- `attributes.diagnostics` churns on every message, so a naive
-  "did anything change?" comparison always says yes.
+- **`name` and `modelName` are the values from the device**, not the values
+  that the user set. The REST API reported a lock with the `name`
+  "Back Door" and the `modelName` "BE489WB1 619". Its pushed document
+  reported "Encode" and "BE489WB". If you apply a pushed document without
+  changes, you overwrite the values that the user set.
+- **The payload contains the `CAT` and `SAT` tokens of the device**, and the
+  `CAT` is different in each message. If you log these payloads, you log
+  credentials.
+- `attributes.diagnostics` changes in each message. Thus, a simple "did
+  anything change?" comparison always says yes.
 
-`lockStateMetadata.actionType` values seen in pushed messages include
-`thumbTurn` and `deepQuery`; the latter is the service polling the lock,
-not a user action. On refresh/update, `pyschlage` preserves the previous
-`lockStateMetadata` when `actionType == "deepQuery"` arrives, and
-`last_changed_by()` returns `None` if `"deepQuery"` is the only metadata
-seen.
+In pushed messages, we saw these `lockStateMetadata.actionType` values:
+`thumbTurn` and `deepQuery`. `deepQuery` is a read of the lock by the
+service, not a user action. On a refresh or update, if
+`actionType == "deepQuery"`, `pyschlage` keeps the previous
+`lockStateMetadata`. If `"deepQuery"` is the only metadata that it has seen,
+`last_changed_by()` returns `None`.
 
-The app deserializes the payload as `ReportedSenseDevice` (a single
-`reported` field holding a `SenseDevice`), compares `lockState`,
-`doorState`, firmware version and dual-door pairing status against what
-it already has, and only then updates and publishes a
-`SenseDeviceReportedEvent`.
+The app reads the payload as `ReportedSenseDevice` (one `reported` field
+that holds a `SenseDevice`). It compares `lockState`, `doorState`, the
+firmware version and the dual-door pairing status with the values that it
+has. Only then does it update and publish a `SenseDeviceReportedEvent`.
 
 ## Bluetooth LE
 
 The BLE protocol is Google's **uWeave** (the Weave/"Privet" RPC stack from
-Brillo): CBOR-encoded RPC records over two GATT characteristics, with an
-AES-EAX session and macaroon-based authorization. Errors come back as
-uWeave error codes (`bluetooth/operations/support/UWeaveError`).
+Brillo). It sends CBOR-encoded RPC records through two GATT characteristics.
+The session uses AES-EAX encryption and macaroon tokens for authorization.
+Errors are uWeave error codes (`bluetooth/operations/support/UWeaveError`).
 
-The app bundles `com.google.android.apps.weave.gcd.security` (SPAKE2 over
-P-224, HMAC-SHA256, SHA-256), used for the initial out-of-box pairing with
-the lock's PIN. Post-pairing operation does not need SPAKE2 — it uses the
-cloud-issued tokens below.
+The app includes `com.google.android.apps.weave.gcd.security` (SPAKE2 over
+P-224, HMAC-SHA256, SHA-256). The app uses it for the first pairing of a new
+lock with the PIN of the lock. After pairing, the app does not use SPAKE2.
+It uses the tokens from the cloud that are described below.
 
-**Sources.** The app shows which bytes it sends but not always what they
-mean. Two other sources fill that in, and are named wherever they are relied
-on:
+**Sources.** The app shows which bytes it sends, but not always what they
+mean. Two other sources give that data. This document names them each time
+that it uses them:
 
 - [libuweave](https://github.com/opticron/libuweave/tree/2e5e385654b74a5f934f93e899e53df0a81602cf),
-  a third-party mirror of Google's device-side uWeave stack. It names the
-  fields, but Schlage's firmware is not necessarily this version of it: the
-  locks observed here negotiate protocol version 2, which libuweave does not
-  implement.
+  a third-party copy of Google's device-side uWeave stack. It gives the
+  names of the fields. But the Schlage firmware possibly uses a different
+  version. The locks that we tested use protocol version 2, and libuweave
+  does not implement version 2.
 - [schlage-uweave](https://github.com/huguesb/schlage-uweave/blob/bc0f676e470fd7a1b999a7e453cb31f18b6763ce/PROTOCOL.md),
-  an independent Go implementation tested by its author on a BE459 (Arrive).
-  Nothing attributed to it has been reproduced here.
+  an independent Go implementation. Its author tested it on a BE459
+  (Arrive). We did not repeat the results that come from it.
 
-**Verified against hardware.** Everything below has been run against a
-BE489WB (Encode, first generation) and a BE499WB2 (Encode Plus, second
-generation): discovery, the handshake, the session cipher, the trait reads,
-the lock config scalar reads, the lock-state read, a lock and an unlock
-that moved the bolt, and a setting write read back and restored. The
-decisive step is the one that cannot pass by accident — the client computed the tag it expected from
-step 2 and the lock replied with exactly that value, which exercises the
-macaroon extension, the tag construction, the key derivation and AES-EAX
-together, since the session then opened and every later record decrypted.
+**Tested on hardware.** We ran all of the steps below on a BE489WB (Encode,
+first generation) and a BE499WB2 (Encode Plus, second generation):
+discovery, the handshake, the session cipher, the trait reads, the lock
+config reads, the lock-state read, a lock and an unlock that moved the bolt,
+and a setting write that we read back and then set back. The most important
+step is one that cannot pass by chance. The client calculated the tag that
+it expected from step 2, and the lock replied with exactly that value. This
+tests the macaroon extension, the tag calculation, the key derivation and
+AES-EAX together, because the session then opened and all later records
+decrypted.
 
-One limit of that evidence is worth stating, because it applies to anyone
-reimplementing this. **A write's reply cannot verify the write.** The reply
-is the lock describing its own state, so it agrees with an inverted
-`LockState` mapping exactly as readily as a correct one: invert both the
-value written and the value read and the round trip still looks perfect,
-and re-reading the state afterwards does not help, since the read is
-inverted too. Only watching the bolt distinguishes them. This matters
-because the two directions are separately correct here — the write sends
-`ordinal()` while the read side uses `fromValue`, and nothing in a round
-trip would reveal it if either were wrong.
+That test has one limit, and anyone who implements this protocol must know
+it. **The reply to a write cannot verify the write.** The reply is the lock
+reporting its own state. Thus, a reversed `LockState` mapping gives a reply
+that looks as correct as the reply from the correct mapping. If you reverse
+both the value that you write and the value that you read, the round trip
+still looks correct. A second read does not help, because the read is also
+reversed. Only the movement of the bolt shows which mapping is correct. This
+is important because here the two directions are correct for different
+reasons. The write sends `ordinal()` and the read uses `fromValue`. If one of
+them were wrong, a round trip would not show it.
 
-Two paths have never run. **Minting a fresh CAT**: the flag at byte 4 of
-the step 1 reply was `0` on every attempt against both locks, so that
-branch is unexercised. And access codes, logs and commissioning, none of
-which `pyschlage` implements. No model beyond those two has been tried here.
+Two paths have not run. **A new CAT**: byte 4 of the step 1 reply was `0` on
+all attempts on both locks, so we have not tested that path. And access
+codes, logs and commissioning, which `pyschlage` does not implement. We have
+not tested other models.
 
-**Reading access codes over Bluetooth is confirmed here on one model, and
-the rest of that trait is dangerous.** Two real records came off a BE499WB2
-with every field id present. Four of the trait's six attributes write, one
-of them deletes every code on the lock, and the method sent appears not to
-matter — probing it emptied a lock. Read
-[Traits and attribute IDs](#traits-and-attribute-ids) before sending
-anything to trait 4, or to trait 3, which carries a factory reset.
+**We read access codes over Bluetooth on one model. The rest of that trait
+is dangerous.** We read two real records from a BE499WB2, with all field ids
+present. Four of the six attributes of the trait write. One of them deletes
+all codes on the lock. The method that you send seems to have no effect.
+Our tests on this trait deleted all codes on a lock. Read
+[Traits and attribute IDs](#traits-and-attribute-ids) before you send
+anything to trait 4, or to trait 3, which has a factory reset.
 
-One operational note. What is solid is the advice: **do not read a silent
-lock as a protocol failure without checking what held the link a moment
-earlier.** An afternoon went into chasing the framing layer when the cause
-was a sibling device answering instead of the intended lock.
+One note about operation. The rule is clear: **if a lock does not answer, do
+not assume a protocol failure. First find out which device was connected to
+it a short time before.** We lost an afternoon on the framing layer, but the
+cause was that a different device answered and not the correct lock.
 
-The specific observation behind it is thinner than that advice, and worth
-stating at its real weight. A BE489WB answered a second connection's
-request with nothing at all, roughly two minutes after completing a full
-authorized session; retries at roughly five and thirteen minutes
-succeeded. So it looks like a cooldown of unmeasured length rather than a
-lockout.
+The observation behind that rule is weaker than the rule, so we give it
+here exactly. A BE489WB did not answer a request on a second connection. This
+occurred about two minutes after it completed a full authorized session.
+Tries at about five and thirteen minutes later succeeded. This looks like a
+cooldown of unknown length, not a lockout.
 
-Two things keep it an observation rather than a rule. It appears specific
-to an **authorized** session: a sweep that connected repeatedly in quick
-succession, each attempt stopping at step 2 without ever sending the CAT,
-was granted every time. And attributing the silence to the lock at all is
-an inference — a disconnect at step 2 is also what CoreBluetooth produces
-from a stale peripheral handle or a bad moment on the air, and this is one
-failure rather than a measured series.
+Two things keep this an observation and not a rule. First, it seems to occur
+only after an **authorized** session. In a different test, we connected many
+times quickly, and each try stopped at step 2 with no CAT sent. The lock
+accepted all of those connections. Second, we do not know that the lock
+caused the silence. CoreBluetooth also disconnects at step 2 when a
+peripheral handle is out of date or the radio conditions are bad. And this
+was one failure, not a measured series.
 
-Settling it would take authorized sessions at measured gaps, with the
-unauthorized arm driven by something that stops at step 1.
+To find the answer, run authorized sessions at measured intervals. For the
+comparison without authorization, use a tool that stops at step 1.
 
 ### GATT profile
 
@@ -922,89 +927,91 @@ From `res/raw/sense_gatt_profile.json`:
 | `TxData` (app → lock, write) | `ff530c78-cd50-4bb9-bbd4-0712f32b3796` | uWeave |
 | `LeopardControlPoint` | `44ff6853-58db-4956-b298-5f6650dd61f6` | General |
 
-Firmware update uses a separate profile
+Firmware update uses a different profile
 (`res/raw/firmware_gatt_profile.json`): service
 `1f6b43aa-94de-4ba9-981c-da38823117bd` with `RxLength`
 (`048d8799-695b-4a7f-a7f7-a4a1301587fe`), `RxData`
 (`66b7c7fd-95a7-4f89-b0ad-38073a67c46c`), `RxCRC`
 (`507efc3f-9231-438c-976a-fa04427f1f8f`) and `RxACKNAK`
-(`1dc15719-0882-4bad-ab0f-9aeab0600c90`), plus `FWImageVersion`
+(`1dc15719-0882-4bad-ab0f-9aeab0600c90`), and `FWImageVersion`
 (`bcde3b9e-3963-4123-b24d-42eccbb3a9c4`) in the General service.
 
-The client subscribes to **indications** (not notifications) on `RxData`
-and writes `TxData` with write-type `WRITE_TYPE_DEFAULT` (acknowledged
+The client subscribes to **indications** (not notifications) on `RxData`. It
+writes `TxData` with the write type `WRITE_TYPE_DEFAULT` (acknowledged
 writes).
 
 ### Packet framing
 
-Records are split across 20-byte GATT writes: a 1-byte header plus up to
+Each record is split into GATT writes of 20 bytes: a 1-byte header and up to
 **19** bytes of payload.
 
-The header's top bit marks a control packet. The next three bits are a
-sequence counter that increments per packet and wraps at 8. The low nibble is
-the packet role:
+The top bit of the header marks a control packet. The next three bits are a
+sequence counter. It increases by one for each packet and goes back to 0
+after 7. The low nibble gives the role of the packet:
 
 | Low nibble | Meaning |
 | --- | --- |
-| `0xC` | single packet — the whole record |
-| `0x8` | first packet of a multi-packet record |
+| `0xC` | single packet: the full record |
+| `0x8` | first packet of a record in more than one packet |
 | `0x0` | middle packet |
 | `0x4` | last packet |
-| `0x1` | connection confirm, the lock's reply to a connection request (control) |
+| `0x1` | connection confirm, the reply of the lock to a connection request (control) |
 
-In a control packet, libuweave's `packet_header.h` gives the low nibble as
-`0x0` connection request, `0x1` connection confirm and `0x2` error.
+For a control packet, libuweave's `packet_header.h` gives these low-nibble
+values: `0x0` connection request, `0x1` connection confirm and `0x2` error.
 
-The connection-request packet is special-cased: its header is
-`((counter + 8) << 4) | 0`, where the `+ 8` is the control bit, and the rest
-of the packet is the raw connection-request body, written as one unfragmented
-buffer.
+The connection-request packet is a special case. Its header is
+`((counter + 8) << 4) | 0`, where `+ 8` is the control bit. The rest of the
+packet is the raw connection-request body, written as one buffer that is not
+split.
 
-That header byte is the `connection_request_byte` the next section lists at
-the head of the request body — there is only one leading byte, not two.
-`SenseData.calculateConnectionRequestByte` builds it and the operation
-prepends it to the body itself, and `SenseData.setupDataWrite` then writes
-the buffer through unchanged (`if (mConnectionRequest) writeCharList.add(writeData)`)
-rather than framing it.
+That header byte is the `connection_request_byte` at the start of the
+request body in the next section. There is only one first byte, not two.
+`SenseData.calculateConnectionRequestByte` makes it, and the operation puts
+it before the body. Then `SenseData.setupDataWrite` writes the buffer with
+no changes (`if (mConnectionRequest) writeCharList.add(writeData)`). It does
+not split it into packets.
 
-The app builds every header by formatting the two nibbles as text and
-parsing the pair as hex, which is why the counter is only ever 0-7: a
-two-digit value would shift the role nibble out. The arithmetic above is
-equivalent for every value it actually produces.
+The app makes each header with text: it writes the two nibbles as text and
+then parses the two characters as hex. Thus, the counter is always 0-7,
+because a counter of two digits would push the role nibble out. The
+calculation above gives the same result for all values that the app makes.
 
-On receive, the low nibble is read as `header & 0x0F`; `0xC` and `0x1` mean
-"complete record", `0x8` starts a new buffer, `0x0` appends, `0x4` appends
-and completes. Payload is always `packet[1:]`.
+On receive, the app reads the low nibble as `header & 0x0F`. `0xC` and `0x1`
+mean "full record". `0x8` starts a new buffer. `0x0` adds to the buffer.
+`0x4` adds to the buffer and completes the record. The payload is always
+`packet[1:]`.
 
-Records are additionally chunked into 1024-byte blocks above the packet
-layer (`MAX_WRITE_BLOCK_SIZE`), which only matters for firmware images.
+Above the packet layer, the app also splits records into blocks of 1024
+bytes (`MAX_WRITE_BLOCK_SIZE`). This is important only for firmware images.
 
-**The 20-byte packet is negotiated, and the app always asks for 20.** The
-connection request carries a maximum packet size and the lock's reply carries
-the size to use (see [Session establishment](#session-establishment)).
-libuweave takes the smaller of the client's figure and its own, rejects
-anything below 20, and defaults its own to 20.
+**The 20-byte packet size is negotiated, and the app always asks for 20.**
+The connection request gives a maximum packet size, and the reply of the
+lock gives the size to use (see
+[Session establishment](#session-establishment)). libuweave uses the smaller
+of the value from the client and its own value. It rejects values below 20,
+and its own default is 20.
 
-The size is independent of the ATT MTU. A BE489WB negotiated an ATT MTU of
-247 and still required a 37-byte record to arrive as two framed writes; sent
-as one unframed write that fits the MTU, the lock answered `fragmented`. That
-session had negotiated 20. The app is fixed at 20 too:
-`MAX_WRITE_CBOR_CHARACT_SIZE` is 19 and `setupDataWrite` sets
-`maxOffset = 19` unconditionally, even though it reads a dynamic-MTU bit out
-of the advertisement (`isDynamicMtuSupported`). Whether any lock grants more
-than 20 when asked is untested.
+The packet size does not depend on the ATT MTU. A BE489WB negotiated an ATT
+MTU of 247, but it still required a 37-byte record in two framed writes. When
+we sent the record as one write without framing, which fits the MTU, the
+lock replied `fragmented`. That session had negotiated 20. The app also
+always uses 20. `MAX_WRITE_CBOR_CHARACT_SIZE` is 19, and `setupDataWrite`
+always sets `maxOffset = 19`. It does this although it reads a dynamic-MTU
+bit from the advertisement (`isDynamicMtuSupported`). We have not tested if
+a lock accepts more than 20 when you ask for more.
 
 ### Session establishment
 
-Four steps, driven by the app's `BleOperations` state machine. `SAT` and
-`CAT` come from the cloud device attributes (`attributes.SAT`,
-`attributes.CAT`) and are **hex** strings: `SenseBlePeripheral.setTokens`
-runs both through the app's `stringToBytes`, which is
-`(digit(c, 16) << 4) + digit(c + 1, 16)` over the string. A live
-`be489wifi` reports a 70-character SAT (35 bytes) and a 92-character CAT
-(46 bytes), both pure hex. The `catStar` response is hex too.
+The handshake has four steps. The `BleOperations` state machine of the app
+runs them. `SAT` and `CAT` come from the cloud device attributes
+(`attributes.SAT`, `attributes.CAT`) and are **hex** strings.
+`SenseBlePeripheral.setTokens` gives both to the `stringToBytes` function of
+the app, which is `(digit(c, 16) << 4) + digit(c + 1, 16)` over the string. A
+real `be489wifi` reports a 70-character SAT (35 bytes) and a 92-character CAT
+(46 bytes), both only hex. The `catStar` response is also hex.
 
-**1. `SECURE_CONNECTION_REQUEST`** — write, unencrypted:
+**1. `SECURE_CONNECTION_REQUEST`**: write, not encrypted:
 
 ```
 connection_request_byte
@@ -1015,30 +1022,30 @@ uint8   crypto_mode       = 2
 client_random                     (12 random bytes)
 ```
 
-These are fixed-width integers, **not CBOR**. The app builds the same bytes
-by adding `0, 1, 0, 2, 0, 20, 2` to a `CborBuilder`, which works only because
-CBOR encodes an integer below 24 as itself. Encoding a packet size of 24 or
-more that way would corrupt the record. The field names come from libuweave's
-`handle_connection_request_` (`device_channel.c`) and
+These are fixed-width integers, **not CBOR**. The app makes the same bytes
+when it adds `0, 1, 0, 2, 0, 20, 2` to a `CborBuilder`. This works only
+because CBOR encodes an integer below 24 as itself. With this method, a
+packet size of 24 or more would make the record incorrect. The field names
+come from libuweave's `handle_connection_request_` (`device_channel.c`) and
 `uw_channel_encryption_init_` (`channel_encryption.c`).
 
 | Crypto mode | Meaning |
 | --- | --- |
-| `0` | passthrough — no encryption, and no random follows |
-| `1` | Ed25519, unimplemented in libuweave |
-| `2` | token (SAT) handshake, with a 12-byte random following |
+| `0` | passthrough: no encryption, and no random bytes follow |
+| `1` | Ed25519, not implemented in libuweave |
+| `2` | token (SAT) handshake, followed by 12 random bytes |
 
-The app has a second, unsecured variant (`setupUnsecureConnectionRequest`),
-used for commissioning:
+The app has a second variant with no security
+(`setupUnsecureConnectionRequest`). It uses it for commissioning:
 
 ```
 secure     00 01  00 02  00 14  02   + 12 random bytes
 unsecure   00 01  00 01  00 14  00   + nothing
 ```
 
-The **crypto mode** is what makes the second one unsecured. Its lower
-`max_version` does not: schlage-uweave offers version 1 with crypto mode `2`
-and runs fully encrypted sessions with a BE459 that way.
+The **crypto mode** removes the security from the second variant. Its lower
+`max_version` does not. schlage-uweave asks for version 1 with crypto mode
+`2`, and runs fully encrypted sessions with a BE459 in that way.
 
 The lock replies with a connection confirm:
 
@@ -1049,21 +1056,21 @@ uint8   flag                      (version 2 only)
 server_random                     (12 random bytes)
 ```
 
-Both locks observed here answered `00 02  00 14  <flag>`, so version 2 with
-20-byte packets. The app reads `server_random` from `response[5:]` and tests
+Both locks that we tested replied `00 02  00 14  <flag>`: version 2 with
+20-byte packets. The app reads `server_random` from `response[5:]`. It tests
 the flag, `response[4]`, in `checkNZRV` ("check non-zero random value").
 
-**Check the version before using those offsets.** A version 1 reply has no
-flag, in both libuweave and schlage-uweave, so `server_random` is
-`response[4:]`. Reading one at the version 2 offsets takes the first random
-byte as a flag and leaves an 11-byte random. Which version a BE459 or a BE479
-chooses when offered both is untested.
+**Check the version before you use those offsets.** A version 1 reply has no
+flag, in libuweave and in schlage-uweave. Thus, `server_random` is
+`response[4:]`. If you read a version 1 reply at the version 2 offsets, you
+read the first random byte as a flag and get only 11 random bytes. We have
+not tested which version a BE459 or a BE479 selects when you offer both.
 
-It follows that a client offering only version 1 might never see the flag,
-and so never need the fresh CAT described below. That is an inference, and
-has not been tried on an Encode or Encode Plus.
+Thus, a client that offers only version 1 possibly never sees the flag, and
+never needs the new CAT described below. We did not test this on an Encode
+or Encode Plus.
 
-**2. `EXTEND_SAT`** — mint a session token from the SAT macaroon:
+**2. `EXTEND_SAT`**: make a session token from the SAT macaroon:
 
 ```python
 # The SAT is one CBOR byte string; the macaroon is its contents.
@@ -1083,26 +1090,26 @@ def hmac_tag(i):
     return hmac_sha256(key=sat_tag, msg=outer)[:16]
 ```
 
-A macaroon is **two consecutive top-level CBOR items** — an array of
-caveats, then the tag as a byte string — and *not* a two-element array. The
-app's `Macaroon.encode` is
+A macaroon is **two top-level CBOR items, one after the other**: an array of
+caveats, and then the tag as a byte string. It is *not* an array with two
+elements. In the app, `Macaroon.encode` is
 `CborBuilder().add(array).add(ByteString(tag)).build()`, and
-`CborEncoder.encode(List<DataItem>)` writes each item in sequence;
+`CborEncoder.encode(List<DataItem>)` writes the items in sequence.
 `Macaroon.decode` reads them back as `listDecode.get(0)` and
-`listDecode.get(1)` of the top-level stream. An encoder that emits
-`[caveats, tag]` adds an array header the lock does not expect.
+`listDecode.get(1)` of the top-level stream. An encoder that writes
+`[caveats, tag]` adds an array header that the lock does not expect.
 
-A real SAT bears this out: 35 bytes, first byte `0x58`, holding one
-33-byte byte string, inside which are exactly two top-level items — a
-2-element array and a 16-byte byte string.
+A real SAT confirms this. It has 35 bytes, and its first byte is `0x58`. It
+holds one byte string of 33 bytes. In that byte string there are exactly two
+top-level items: an array of 2 elements and a byte string of 16 bytes.
 
-`Macaroon.decode` also unwraps a byte string if it finds one in the first
-position, so a macaroon may be nested one level deeper than expected.
+`Macaroon.decode` also removes an outer byte string if it finds one in the
+first position. Thus, a macaroon can be one level deeper than expected.
 
-Tags are HMAC-SHA256 truncated to 16 bytes
-(`Macaroon.computeTag`).
+Tags are HMAC-SHA256 cut to 16 bytes (`Macaroon.computeTag`).
 
-In parallel, if `response[4] != 0`, the app asks the cloud for a fresh CAT:
+At the same time, if `response[4] != 0`, the app asks the cloud for a new
+CAT:
 
 ```
 POST {catStar}/catstar/{deviceId}
@@ -1110,39 +1117,42 @@ POST {catStar}/catstar/{deviceId}
 ->  {"CAT": "<hex>"}
 ```
 
-and uses that CAT in step 4 instead of the one from the device attributes.
+The app then uses that CAT in step 4, not the CAT from the device
+attributes.
 
-Three things about this branch, from exercising it against a BE489WB:
+We tested this path on a BE489WB. We found three things:
 
-- **`catStar` mints against anything.** It answered a request built with a
-  flag byte of `0` and a nonce the lock never issued, returning a
-  well-formed CAT. It has no way to know what a lock asked for, so it does
-  not check. The endpoint is not what protects this.
-- **The lock enforces the binding.** Offered that token, it dropped the
-  link rather than authorizing. So the token is bound to the challenge, and
-  a refusal here is that binding working rather than a malformed request.
-- A minted CAT is a macaroon of the same two-item shape as the others,
-  with more caveats — 13, against 6 for the `attributes.CAT` and 2 for the
-  SAT. What they contain is unexamined.
+- **`catStar` makes a token for any value.** We sent a request with a flag
+  byte of `0` and a nonce that the lock did not send. The service returned
+  a valid CAT. It cannot know what a lock asked for, so it does not check.
+  The endpoint does not give the protection.
+- **The lock enforces the binding.** When we gave the lock that token, it
+  disconnected and did not authorize the session. Thus, the token is bound
+  to the challenge. If the lock refuses a token here, the binding works. It
+  does not mean that the request was incorrect.
+- A new CAT is a macaroon with the same two items as the other tokens, but
+  with more caveats: 13, against 6 for the `attributes.CAT` and 2 for the
+  SAT. We have not examined their contents.
 
 `checkNZRV` is the **only** place in the app that calls `catStar`. There is
-no TTL, no scheduled refresh and no caveat parsing for a time bound: the
-app takes `attributes.SAT` and `attributes.CAT` straight from the device
-document on each connection (`SenseBleDeviceService` is the single caller
-of `setTokens`) and mints a replacement only when a lock asks. The
-`attributes.CAT` differing in every push message is therefore the service
-re-minting it per document, not a refresh protocol the client takes part
+no TTL, no scheduled refresh and no caveat parser for a time limit. On each
+connection, the app reads `attributes.SAT` and `attributes.CAT` from the
+device document (`SenseBleDeviceService` is the only caller of `setTokens`).
+It gets a new token only when a lock asks for one. The `attributes.CAT` is
+different in each push message. This is because the service makes a new one
+for each document. It is not a refresh protocol that the client takes part
 in.
 
-The flag byte itself is never interpreted. `response[4]` appears exactly
-twice, both inside `checkNZRV`: tested against zero, then written verbatim
-as the first byte of the `catStar` request. Nonzero means "mint"; what the
-value distinguishes is unknown, and only `0` has ever been observed.
+The app does not interpret the flag byte. `response[4]` occurs exactly two
+times, both in `checkNZRV`. The app compares it with zero, and then writes it
+without changes as the first byte of the `catStar` request. A value that is
+not zero means "get a new CAT". We do not know what the different values
+mean. We have only seen `0`.
 
-**3. Session key derivation** — the lock's reply to step 2 must equal
-`hmac_tag(2)`. The reply is the bare 16-byte tag, nothing around it:
-`generateSessionData` is `Arrays.equals(response, computeHMACOutput(2))`
-against the whole reply. The session secrets are then:
+**3. Session key derivation**: the reply of the lock to step 2 must be equal
+to `hmac_tag(2)`. The reply is only the 16-byte tag, with nothing else.
+`generateSessionData` is `Arrays.equals(response, computeHMACOutput(2))` on
+the full reply. The session secrets are then:
 
 ```python
 ikm = bytes([2]) + client_random + server_random + sat_tag
@@ -1187,24 +1197,26 @@ session_key = okm[:16]  # AES-128 key
 session_id = okm[16:]  # 16 bytes, nonce prefix
 ```
 
-The salt is hardcoded in the app
+The salt is a fixed value in the app
 (`bluetooth/operations/SenseBlePeripheral.generateSessionData`).
 
-**4. `AUTHORIZE_CAT`** — the first encrypted record:
+**4. `AUTHORIZE_CAT`**: the first encrypted record:
 
 ```
 CBOR map {1: 5, 2: 1, 16: {0: 2, 1: 0, 2: <cat_bytes>}}
 ```
 
 In libuweave, param `0` is the auth mode (`1` pairing, `2` token), `1` is a
-deprecated role and `2` is the token itself. For tokens a lock issued itself
-when paired locally, schlage-uweave sends mode `1` and leaves out param `1`.
+deprecated role, and `2` is the token. For tokens that a lock issued when it
+was paired locally, schlage-uweave sends mode `1` and does not send param
+`1`.
 
-After this the session is usable and operation-specific RPCs follow.
+After this, the session is ready, and the RPCs for each operation follow.
 
 ### Record encryption
 
-Every record after the session key exists is AES-128-EAX with a 96-bit tag:
+After the session key exists, each record uses AES-128-EAX with a 96-bit
+tag:
 
 ```python
 nonce = session_id + bytes([direction]) + counter.to_bytes(3, "big")
@@ -1212,33 +1224,34 @@ nonce = session_id + bytes([direction]) + counter.to_bytes(3, "big")
 # counter starts at 1 and increments per record, per direction
 ```
 
-The ciphertext written is
+The written ciphertext is
 `EAX(key=session_key, nonce=nonce, mac_size=96)` over the CBOR record, with
-the tag appended; `pycryptodome`'s `AES.MODE_EAX` is wire-compatible with
-BouncyCastle's `EAXBlockCipher` used by the app.
+the tag at the end. The `AES.MODE_EAX` of `pycryptodome` gives the same bytes
+as the BouncyCastle `EAXBlockCipher` that the app uses.
 
-A dropped connection resets more than the counters.
+A lost connection resets more than the counters.
 `SenseData.resetCounters` clears the packet counter, both record counters
-**and** the session key and id, so the next connection reruns the handshake
-from step 1 and derives fresh secrets. Restarting the counters while keeping
-the key would repeat nonces, which EAX does not survive: it is
-encrypt-then-MAC over CTR, so one repeated nonce leaks the XOR of the two
-plaintexts and undermines the tag.
+**and** the session key and id. Thus, the next connection runs the
+handshake again from step 1 and derives new secrets. If you reset the
+counters and keep the key, the nonces repeat. EAX is not safe with a
+repeated nonce. It is encrypt-then-MAC over CTR, so one repeated nonce shows
+the XOR of the two plaintexts and makes the tag unsafe.
 
-**The counter is three bytes, big-endian**, per libuweave's
-`channel_encryption.c`, which refuses to continue a session once it would
-exceed 2^24 - 1. The app gets this wrong: it writes two zero bytes and then
-`(byte) counter`, a truncating cast. The two agree up to 255. At 256 the app
-wraps to 0, and from 257 it reuses nonces, while a lock following libuweave
-would expect `00 01 00` at 256 and fail to decrypt. No session here has run
-that long, so the behavior past 255 is unobserved on hardware.
+**The counter is three bytes, big-endian**, as in libuweave's
+`channel_encryption.c`. libuweave stops a session before the counter goes
+above 2^24 - 1. The app does this incorrectly. It writes two zero bytes and
+then `(byte) counter`, a cast that cuts the value to one byte. The two agree
+up to 255. At 256, the app goes back to 0, and from 257 it uses nonces
+again. A lock that follows libuweave would expect `00 01 00` at 256 and
+could not decrypt. No session in our tests ran that long, so we have not
+seen what occurs on hardware after 255.
 
-A second variant encrypts commissioning payloads: `AES-EAX` with a 1-byte
-nonce of `0x00` to encrypt and `0x01` to decrypt (`EAX.processAESEAX`). Its
-key is the first 16 bytes of the SPAKE2 shared secret, according to
-schlage-uweave and consistent with libuweave's `pairing_request.c`. Nonce
-`0x00` covers the timestamp the client sends, and `0x01` the CAT and SAT the
-lock returns.
+A second variant encrypts commissioning payloads. It uses `AES-EAX` with a
+1-byte nonce: `0x00` to encrypt and `0x01` to decrypt (`EAX.processAESEAX`).
+Its key is the first 16 bytes of the SPAKE2 shared secret. schlage-uweave
+says this, and libuweave's `pairing_request.c` agrees. Nonce `0x00` is for
+the timestamp that the client sends. Nonce `0x01` is for the CAT and SAT that
+the lock returns.
 
 ### RPC envelope
 
@@ -1247,135 +1260,138 @@ The record is a CBOR map with integer keys:
 | Key | Meaning |
 | --- | --- |
 | 1 | API id |
-| 2 | Request id, echoed in the reply; called the *method* below |
+| 2 | Request id, sent back in the reply; below, we call it the *method* |
 | 3 | Error map, present only on failures |
-| 4 | *(inside the error map)* error code |
-| 5 | *(inside the error map)* error message |
+| 4 | *(in the error map)* error code |
+| 5 | *(in the error map)* error message |
 | 16 | Params |
 | 17 | Result |
 
-API ids the app uses after pairing: `5` (authorization / CAT), `6`
-(lock-state read), `8` (traits). libuweave names `8` as command execution,
-and also defines `0` info, `2` and `3` pairing start and confirm, `9` setup,
-and `24` and `25` access-control claim and confirm.
+API ids that the app uses after pairing: `5` (authorization / CAT), `6`
+(lock-state read), `8` (traits). libuweave calls `8` command execution. It
+also defines `0` info, `2` and `3` pairing start and confirm, `9` setup, and
+`24` and `25` access-control claim and confirm.
 
-**Key 2 is a request id, not a method selector.** The app makes it look like
-a selector, by hardcoding a value at every call site and never matching a
-reply against it. But in libuweave the key is
-`PRIVET_RPC_KEY_REQUEST_ID`: it is copied into the reply and plays no part in
-dispatch. There, an API 8 call is dispatched on the trait and attribute alone.
+**Key 2 is a request id. It does not select a method.** The app makes it
+look like a method selector, because it uses a fixed value at each call
+site, and it never compares a reply with it. But in libuweave the key is
+`PRIVET_RPC_KEY_REQUEST_ID`. libuweave copies it into the reply and does not
+use it to dispatch. There, only the trait and the attribute select what an
+API 8 call does.
 
-The evidence from locks fits that. schlage-uweave authorizes with `3` where
-the app sends `1`, and reads the access code length (trait 5, attribute 15)
-with `4` where the app sends `2`; both work on its BE459. And sending the
-"read" method to trait 4 here still performed the attribute's own operation.
+The results from real locks agree. schlage-uweave authorizes with `3` where
+the app sends `1`. It reads the access code length (trait 5, attribute 15)
+with `4` where the app sends `2`. Both work on its BE459. And when we sent
+the "read" method to trait 4, the lock still did the operation of the
+attribute.
 
-Three consequences:
+This has three results:
 
-- **The method is no protection.** `4` does not make a call a read. Only the
-  trait and attribute decide what happens.
-- **It must be present.** libuweave will not reply to a request without one.
-- An incrementing id should be accepted, but has not been tried. Sending the
-  app's own values, tabulated below, is the conservative choice.
+- **The method gives no protection.** `4` does not make a call a read. Only
+  the trait and the attribute decide what occurs.
+- **It must be present.** libuweave does not reply to a request without one.
+- An id that increases should work, but we did not test it. The safe choice
+  is to send the same values as the app, as given in the table below.
 
-The app's values are reused across APIs and traits, so none of them
-identifies an operation by itself.
+The app uses the same values on different APIs and traits. Thus, no value
+identifies an operation alone.
 
 | API | Method the app sends | Call | Params |
 | --- | --- | --- | --- |
 | 5 | 1 | authorize with a CAT | `{0: 2, 1: 0, 2: cat}` |
-| 6 | 3 | read the lock state | none — the record is just `{1: 6, 2: 3}` |
+| 6 | 3 | read the lock state | none: the record is only `{1: 6, 2: 3}` |
 | 8 | 2 | *see below* | `{0: trait, 1: attribute}`, or with a `2:` map |
 | 8 | 3 | *see below* | `{0: trait, 1: attribute, 2: {...}}` |
 | 8 | 4 | get an attribute | `{0: trait, 1: attribute}` |
 | 8 | 5 | *see below* | `{0: trait, 1: attribute}` |
 | 8 | 7 | set an attribute | `{0: trait, 1: attribute, 2: {0: value, 1: user_id_bytes}}` |
 
-`user_id_bytes` is the 16-byte big-endian account UUID.
+`user_id_bytes` is the 16-byte big-endian UUID of the account.
 
-**Do not name a constant after a method.** Outside trait 4, the app mostly
-sends `2` to read a lock config scalar, `3` to update and `5` to list. On
-trait 4 — access codes — it sends `2` to *delete* a code, `3` to add,
-overwrite or move the read cursor, and `5` to delete every code. On trait 3
-it sends `2` both to check for history and to factory-reset the lock. The
-number never carried the meaning; the attribute does.
+**Do not name a constant after a method.** On traits other than trait 4, the
+app usually sends `2` to read a single lock config value, `3` to update, and
+`5` to list. On trait 4 (access codes), it sends `2` to *delete* a code, `3`
+to add a code, overwrite a code or move the read cursor, and `5` to delete
+all codes. On trait 3, it sends `2` to check for history and also to do a
+factory reset of the lock. The number never gave the meaning. The attribute
+gives it.
 
-`SenseBlePeripheral.requestDataWithRequest` hardcodes `4`, `saveData`
-hardcodes `7`, `sendCATPostPairing` `1`. The exception is
+`SenseBlePeripheral.requestDataWithRequest` always uses `4`, `saveData`
+always uses `7`, and `sendCATPostPairing` uses `1`. The exception is
 `requestLockConfigGroupWithRequestId`, which takes the method as a
-parameter — and both of its callers pass `2`, to read the access code
-length (trait 5, attribute 15). The access code and credential command
-factories use `2`, `3` and `5`.
+parameter. Both of its callers give `2`, to read the access code length
+(trait 5, attribute 15). The access code and credential command factories
+use `2`, `3` and `5`.
 
-**Errors can arrive at two levels.** A request the lock rejects outright
-carries the error map at envelope key `3`. libuweave also has a second place:
-the result of an API 8 call is a command object, and a command that ran and
-failed is reported inside it, with envelope key `3` absent.
+**Errors can come at two levels.** If the lock rejects a request, the error
+map is at envelope key `3`. libuweave also has a second place for errors.
+The result of an API 8 call is a command object. If a command ran and
+failed, the error is in that object, and envelope key `3` is not present.
 
 | Command object key | Meaning |
 | --- | --- |
 | 4 | state: `0` done, `1` in progress, `2` error, `3` queued, `4` cancelled |
 | 5 | command id, when in progress or queued |
-| 17 | the command's result, when done |
-| 18 | the command's error map, when failed |
+| 17 | the result of the command, when done |
+| 18 | the error map of the command, when it failed |
 
-So a failed command would look like `{2: 7, 17: {4: 2, 18: {4: 5}}}`. No lock
-has been seen to send one, but a client that checks only envelope key `3`
-would take it for success. Treat a nonzero state as not done too.
+Thus, a failed command would look like `{2: 7, 17: {4: 2, 18: {4: 5}}}`. We
+have not seen a lock send one. But a client that checks only envelope key
+`3` would think that it is a success. Also treat a state that is not zero as
+"not done".
 
-The error codes are libuweave's `UwStatus` values (`uweave/status.h`). Four
-have been reported from a BE459 by schlage-uweave: `2` invalid input, `5`
-command not found (an attribute the lock lacks), `110` storage error, and
-`145` pairing reset required.
+The error codes are libuweave's `UwStatus` values (`uweave/status.h`).
+schlage-uweave reports four from a BE459: `2` invalid input, `5` command not
+found (the lock does not have the attribute), `110` storage error, and `145`
+pairing reset required.
 
-How deep the payload sits depends on the API, and each app operation
-hardcodes its own path into the reply.
+The depth of the payload depends on the API. Each operation of the app uses
+a fixed path into the reply:
 
 | Reply to | Payload at |
 | --- | --- |
 | API 8, any method | `envelope[17][17]` |
 | API 6, method 3 | `envelope[17][1][0][0][1]` |
 
-For API 8 this holds for **writes as well as reads**:
+For API 8, this is true for **writes and for reads**.
 `processLockDataResponse` is `envelope[17][17]`, and
-`BleLockUnlock.processLockUnlock` reads the lock-state report out of
-exactly that after a trait write. The operating-mode read is not an
-exception — `processLockMode` indexes `envelope[17]` and then looks up
-`OP_MODE`, which is itself `17`, so it is the same double index arriving at
-a scalar rather than a map.
+`BleLockUnlock.processLockUnlock` reads the lock-state report from that path
+after a trait write. The operating-mode read is not different.
+`processLockMode` reads `envelope[17]` and then gets `OP_MODE`, which is also
+`17`. Thus, it is the same two-level path, and it gets a single value and
+not a map.
 
-The lock-state read is the exception. `BleLockState.processLockState` walks
-`envelope[17][1][0][0][1]` to reach the report, so a client cannot reuse
-the API 8 path for it.
+The lock-state read is the exception. `BleLockState.processLockState` reads
+`envelope[17][1][0][0][1]` to get the report. Thus, a client cannot use the
+API 8 path for it.
 
-Every level of that path is a **CBOR map keyed by an unsigned integer**,
-not an array. The whole chain is five `Map.get(UnsignedInteger)` calls
-under six `(Map)` casts, with no `(Array)` cast and no `getDataItems()`
-anywhere; in the bundled `cbor-java`, `get(DataItem)` exists only on `Map`,
-and an array step would have had to appear as
-`((Array) x).getDataItems().get(i)`.
+Each level of that path is a **CBOR map with unsigned integer keys**, not an
+array. The full path is five `Map.get(UnsignedInteger)` calls with six
+`(Map)` casts. There is no `(Array)` cast and no `getDataItems()`. In the
+`cbor-java` library of the app, only `Map` has `get(DataItem)`. An array
+level would have to be `((Array) x).getDataItems().get(i)`.
 
-Note that `17` is both the envelope's result key and the operating-mode key
-inside a lock-state report, so "unwrap key 17 if it is there" is ambiguous
-in general. It happens to be right for every API 8 reply.
+`17` is the result key of the envelope, and it is also the operating-mode key
+in a lock-state report. Thus, the rule "use key 17 if it is there" is not
+always correct. It is correct for all API 8 replies.
 
 ### Traits and attribute IDs
 
 Trait ids: `1` lock data, `3` history and factory reset, `4` access codes and
 credentials, `5` lock config group, `6` access-point params.
 
-> **Trait 3, attribute 3 is a factory reset.** It erases the lock's pairing,
-> access codes and settings. schlage-uweave documents it from the app as
-> `{1: 8, 2: 2, 16: {0: 3, 1: 3}}`, with no further parameters. Since the
-> method is not what selects the operation, assume that *any* request for
-> that attribute resets the lock, including one that looks like a read. Never
-> sweep this trait.
+> **Trait 3, attribute 3 is a factory reset.** It erases the pairing, access
+> codes and settings of the lock. schlage-uweave records it from the app as
+> `{1: 8, 2: 2, 16: {0: 3, 1: 3}}`, with no other parameters. The method does
+> not select the operation. Thus, assume that *any* request for that
+> attribute resets the lock, also one that looks like a read. Never try all
+> the ids of this trait.
 >
-> The history read is easy to get wrong here. schlage-uweave describes
-> `{1: 8, 2: 3, 16: {0: 3, 1: <n>}}`, where `<n>` is the number of entries to
-> fetch at once — in the same position as the attribute. Asking for **three**
-> entries would therefore name the factory reset. Its BE459 accepts only `1`.
-> None of this has been sent to a lock here.
+> It is easy to make an error with the history read. schlage-uweave
+> describes `{1: 8, 2: 3, 16: {0: 3, 1: <n>}}`, where `<n>` is the number of
+> entries to fetch in one call. This value is in the same position as the
+> attribute. Thus, a request for **three** entries would select the factory
+> reset. Its BE459 accepts only `1`. We have not sent any of this to a lock.
 
 Lock data (trait 1):
 
@@ -1391,15 +1407,16 @@ Lock data (trait 1):
 | 12 | read | battery level |
 | 15 | read | extended firmware versions |
 
-The lock-state write sends `LockState.ordinal()`, the enum's declaration
-index, not `getRawValue()`. The app's own declaration order is
-`UNLOCKED(0)` through `DEADLOCKED(6)` with `INVALID(-1)` **last**, so for
-every state that is ever written the ordinal equals the value. A
-reimplementation should therefore send the numeric value — the ordinal is
-an accident of the app's declaration order, and the only state where the
-two differ, `INVALID`, is never written.
+The lock-state write sends `LockState.ordinal()`, which is the declaration
+index of the enum. It does not send `getRawValue()`. The app declares
+`UNLOCKED(0)` through `DEADLOCKED(6)` in order, and declares `INVALID(-1)`
+**last**. Thus, for each state that the app writes, the ordinal is equal to
+the value. A new implementation must send the numeric value. The ordinal is
+correct only because of the declaration order of the app. The only state
+where the two are different, `INVALID`, is never written.
 
-Lock config group (trait 5) — setters are consistently `getter - 1`:
+Lock config group (trait 5). Each write attribute is the read attribute
+minus 1:
 
 | Read | Write | Setting |
 | --- | --- | --- |
@@ -1410,61 +1427,61 @@ Lock config group (trait 5) — setters are consistently `getter - 1`:
 | 13 | 12 | lock-and-leave enabled |
 | 15 | — | access code length |
 | 21 | 20 | timezone |
-| 27 | 23 / 26 | operating mode (`23` normally, `26` to enable simultaneous mode, `27` on Sense Pro) |
+| 27 | 23 / 26 | operating mode (`23` usually, `26` to enable simultaneous mode, `27` on Sense Pro) |
 | — | 28 | max user codes query |
 
 Access codes (trait 4).
 
-**The app only reads and writes codes over Bluetooth on a Sense.**
-`SenseDeviceServiceProvider` picks the BLE service by device type: Selene
-gets `NextGenDeviceBleService`, anything `isWifiLock()` gets
-`DenaliBleDeviceService`, and everything else — which in practice means
-`be479` — gets `SenseBleDeviceService`. All three branches, by the
-access-code operations each references:
+**The app reads and writes codes over Bluetooth only on a Sense.**
+`SenseDeviceServiceProvider` selects the BLE service by device type. Selene
+gets `NextGenDeviceBleService`. All `isWifiLock()` types get
+`DenaliBleDeviceService`. All other types (in practice, only `be479`) get
+`SenseBleDeviceService`. These are the three services, with the access-code
+operations that each one uses:
 
 | Service | For | Access-code operations |
 | --- | --- | --- |
 | `SenseBleDeviceService` | `be479` | read, save, delete one |
 | `DenaliBleDeviceService` | `isWifiLock()` | **delete all, and nothing else** |
-| `NextGenDeviceBleService` | Selene | none — it deals in credentials |
+| `NextGenDeviceBleService` | Selene | none: it uses credentials |
 
-`isSeleneCompatibleLock()` is a substring test for `gselent`, `gselsec`,
-`sselent` and `sselsec` only, so `be499wifi2` does not match it and falls
-through to `isWifiLock()`. An Encode Plus gets the Denali service.
+`isSeleneCompatibleLock()` is a substring test for only `gselent`,
+`gselsec`, `sselent` and `sselsec`. Thus, `be499wifi2` does not match it,
+and goes to `isWifiLock()`. An Encode Plus gets the Denali service.
 
-So for an Encode, Encode Plus, Encode Lever, Arrive or Sense Pro —
-**including one in BLE mode** — codes are the cloud's business, and the
-only access-code call the app ever makes to such a lock over its radio is
-the one that deletes all of them.
+Thus, for an Encode, Encode Plus, Encode Lever, Arrive or Sense Pro (**also
+in BLE mode**), the cloud manages the codes. The only access-code call that
+the app sends to such a lock over Bluetooth is the call that deletes all
+codes.
 
-**At least one lock does not agree with the app about that.** A BE499WB2
-(Jackalope) answers the read properly and hands over real records, with
-field 2 matching a code its account holds, even though the app would never
-ask it. So the capability exists on hardware the app does not use it on:
-**that lock answers an access-code read its own app never issues to it.**
-The trait is presumably common firmware while code management for a
-Wi-Fi-family lock is routed through the cloud.
+**At least one lock does not agree with the app about this.** A BE499WB2
+(Jackalope) answers the read correctly and sends real records. Field 2
+matches a code on its account. The app never asks this lock for codes. Thus,
+the hardware can do this, but the app does not use it: **that lock answers
+an access-code read that its own app never sends to it.** Probably the trait
+is in common firmware, and the cloud manages codes for Wi-Fi-family locks.
 
-A BE459 serves it too: schlage-uweave reports adding, listing and deleting
-codes on one. Whether the remaining models do is **unknown**. A BE489WB
-appeared not to — it answered the select with `0` and then returned a map
-that was not a record — but that reading is withdrawn: probing had deleted
-that lock's access codes before those calls ran, so `0` is simply the right
-answer for an empty store and says nothing about the model. The earlier
-inference of a per-firmware difference rested on it and is withdrawn too.
+A BE459 also supports it. schlage-uweave reports that it added, listed and
+deleted codes on one. We do **not know** if the other models support it. A
+BE489WB seemed not to support it. It answered the select with `0`, and then
+returned a map that was not a record. But we withdraw that result. Before
+those calls, our tests had deleted the access codes of that lock. Thus, `0`
+is the correct answer for an empty store, and it tells us nothing about the
+model. We also withdraw our earlier idea of a difference for each firmware,
+because it came from that result.
 
-> **The attribute is the operation, and the method does not protect you.**
-> Sending *any* method to an attribute appears to perform that attribute's
-> operation. A `METHOD_GET` to attribute 0 — a call that looks like a read
-> by every other trait's convention — was present in two sweeps of a real
-> lock, and both logged event 14, `ACCESS_CODE_USER_ADDED`. That is what
-> [key 2 being a request id](#rpc-envelope) predicts. Treat the
-> attribute as the whole of the request and send no attribute on this trait
-> whose operation you do not intend.
+> **The attribute selects the operation, and the method does not protect
+> you.** If you send *any* method to an attribute, the lock seems to do the
+> operation of that attribute. We sent a `METHOD_GET` to attribute 0 in two
+> scans of all ids on a real lock. On other traits, that call is a read. Both
+> times, the lock logged event 14, `ACCESS_CODE_USER_ADDED`. This agrees
+> with [key 2 being a request id](#rpc-envelope). Treat the attribute as the
+> full request. On this trait, do not send an attribute unless you want its
+> operation.
 
-The app pairs each attribute with exactly one method, so the app alone
-tells you nothing about mismatched pairs. The pairs it sends, with the
-operation the attribute carries:
+The app always uses the same method with each attribute. Thus, the app does
+not tell you what other method and attribute pairs do. These are the pairs
+that it sends, and the operation of each attribute:
 
 | Attribute | Method the app uses | Params | Operation |
 | --- | --- | --- | --- |
@@ -1473,114 +1490,110 @@ operation the attribute carries:
 | 0 | 3 | record map | **add a code** |
 | 4 | 3 | record map | **overwrite a code** |
 | 1 | 2 | `{2: <code>}` | **delete that code** |
-| 2 | 5 | — | **delete every code** |
+| 2 | 5 | — | **delete all codes** |
 
-Four of the six write. Only attributes 5 and 6 are safe, and 6 only
-because selecting a record has no side effect of its own.
+Four of the six attributes write. Only attributes 5 and 6 are safe. 6 is safe
+only because the select of a record does nothing else.
 
-Reading is not a list, and not a per-index cursor either. The lock keeps
-its own position: the app opens the walk **once** and then reads
-repeatedly. `BleReadAccessCodeUsers` does, in order:
+A read does not return a list. It also does not use a cursor for each index.
+The lock keeps its own position. The app opens the read **one time** and then
+reads again and again. `BleReadAccessCodeUsers` does these steps in order:
 
-1. `requestTimeZone()` — trait 5, attribute 21, method 4.
-2. `readAccessCodeLength()` — trait 5, attribute 15, **method 2**. The
-   payload is a bare integer. **If it is `0` the app abandons the whole
-   read** (`processAccessCodeLength` calls `completeAccessCodeUsersRead`),
-   so a lock reporting no fixed code length is never asked for its codes
-   at all.
-3. `checkAccessCodeUsersAvailable()` — `{1:8, 2:3, 16:{0:4, 1:6, 2:{0:0}}}`,
-   sent once. Note the inner map holds only `0: 0`: **no user id**, unlike
-   every other write on API 8.
-4. The reply's payload is a bare integer, and it is **not the number of
-   records**. A lock holding one code answered `0` and a lock holding two
-   answered `1`; schlage-uweave saw `1` from a lock holding three. That rules
-   out a count of what remains, and fits a flag meaning "more than one", but
-   three observations do not settle it.
+1. `requestTimeZone()`: trait 5, attribute 21, method 4.
+2. `readAccessCodeLength()`: trait 5, attribute 15, **method 2**. The
+   payload is only an integer. **If it is `0`, the app stops the full
+   read** (`processAccessCodeLength` calls `completeAccessCodeUsersRead`).
+   Thus, the app never asks a lock with no fixed code length for its codes.
+3. `checkAccessCodeUsersAvailable()`: `{1:8, 2:3, 16:{0:4, 1:6, 2:{0:0}}}`,
+   sent one time. The inner map holds only `0: 0`. It has **no user id**,
+   unlike all other writes on API 8.
+4. The payload of the reply is only an integer, and it is **not the number
+   of records**. A lock with one code replied `0`, and a lock with two codes
+   replied `1`. schlage-uweave saw `1` from a lock with three codes. Thus, it
+   is not the number of records that remain. It could be a flag that means
+   "more than one", but three results are not sufficient to be sure.
 
-   `isAccessCodeUsersAvailable` nonetheless requires it to be greater than
-   zero before reading anything, so **the app as written cannot read a
-   lock that holds a single code.** That looks like a slip rather than the
-   protocol's rule, because the credential reader on this same trait does
-   it the other way round — see below.
-5. `readAccessCodeUser()` — `{1:8, 2:4, 16:{0:4, 1:5}}`, repeated while the
-   record's key `10` is above zero. Attribute 6 is **not** rewritten
-   between reads.
+   But `isAccessCodeUsersAvailable` requires a value more than zero before it
+   reads anything. Thus, **the app cannot read a lock that has only one
+   code.** This is probably a mistake, not a protocol rule. The credential
+   reader on the same trait does the opposite. See below.
+5. `readAccessCodeUser()`: `{1:8, 2:4, 16:{0:4, 1:5}}`, sent again while key
+   `10` of the record is more than zero. The app does **not** write attribute
+   6 again between reads.
 
-An implementation should read one record and then follow key `10`, rather
-than gating on the select's answer. That is what the app itself does for
-the other collection on this trait: `BleReadCredentialUsers` has **no
-select at all**. It reads `{1:8, 2:4, 16:{0:4, 1:11}}` — attribute 11 —
-and repeats while key `10` of the record is above zero, with
-`CredentialCborParser.isMoreCredentialUsersAvailableToBeRead` checking the
-payload is a map before indexing it rather than casting blind as the
-access-code equivalent does. Same trait, same remaining-count key, read
-first and follow.
+An implementation should read one record and then follow key `10`. It should
+not depend on the answer to the select. The app does this for the other
+collection on this trait. `BleReadCredentialUsers` has **no select**. It
+reads `{1:8, 2:4, 16:{0:4, 1:11}}` (attribute 11), and reads again while key
+`10` of the record is more than zero.
+`CredentialCborParser.isMoreCredentialUsersAvailableToBeRead` checks that the
+payload is a map before it reads from it. The access-code code does not
+check. Same trait, same "records still to read" key: read first, and then
+follow the key.
 
-Both the timezone and the code length are also parser inputs
-(`AccessCodeCborParser.parse` takes them), so they are prerequisites for
-making sense of a record even where they are not prerequisites for getting
-one.
+The timezone and the code length are also inputs to the parser
+(`AccessCodeCborParser.parse` takes them). Thus, you need them to understand
+a record, although you do not need them to get one.
 
-What sits at `envelope[17][17]` varies by call: a map for a lock-state
-report or an access code record, a bare integer for the code length and
-for the availability count. Anything walking replies generically has to
-cope with both.
+The value at `envelope[17][17]` is different for each call. It is a map for a
+lock-state report or an access code record. It is only an integer for the
+code length and for the "available" value. Code that reads all replies in
+the same way must accept both.
 
-`GET`ting attribute 5 without that setup is not the app's sequence.
+The app never sends a `GET` to attribute 5 without these first steps.
 
-The record map is keyed the same in both directions
-(`AccessCodeCborCommandFactory.getAccessCodeCborMap` writes it,
+The record map has the same keys in both directions
+(`AccessCodeCborCommandFactory.getAccessCodeCborMap` writes it, and
 `AccessCode.parseAccessCodeData` reads it):
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| 0 | byte string, 16 bytes | the code's UUID, big-endian |
+| 0 | byte string, 16 bytes | the UUID of the code, big-endian |
 | 1 | text string | friendly name |
-| 2 | int | the code itself, as a number |
+| 2 | int | the code, as a number |
 | 3 | byte string | `schedule1` |
 | 4 | byte string | `schedule2` |
 | 5 | int (bool) | blocked / disabled |
-| 6 | int | activation, lock-local wall-clock seconds since `1970-01-01 00:00:00` (see Cloud Access codes) |
-| 7 | int | expiration, lock-local wall-clock seconds since `1970-01-01 00:00:00` (see Cloud Access codes) |
-| 8 | int | access code length — read only |
-| 10 | int | records still to read — read only, on the reply |
+| 6 | int | activation, local clock time of the lock in seconds since `1970-01-01 00:00:00` (see Cloud Access codes) |
+| 7 | int | expiration, local clock time of the lock in seconds since `1970-01-01 00:00:00` (see Cloud Access codes) |
+| 8 | int | access code length (read only) |
+| 10 | int | records still to read (read only, in the reply) |
 
-Confirmed against a BE499WB2: all ten ids present on a real record, with
-field 2 matching a code the account holds, the two schedules five bytes
-each, `8` equal to the lock's configured length, and a code with no dates
-carrying `6: 0` and `7: 4294967295`.
+We confirmed this on a BE499WB2. All ten ids were in a real record. Field 2
+matched a code on the account. Each schedule had five bytes. `8` was equal to
+the code length of the lock. A code with no dates had `6: 0` and
+`7: 4294967295`.
 
-So **the lock stores the friendly name itself**; it is not a cloud-side
-decoration. Keys 6 and 7 are written only when both an activation and an
-expiration are set. Deleting one code is keyed by the code's value, not by
-its UUID.
+Thus, **the lock stores the friendly name**. The cloud does not add it. The
+app writes keys 6 and 7 only when an activation and an expiration are both
+set. To delete one code, you send the value of the code, not its UUID.
 
-Note that the add and update records differ only in the attribute — `0`
-against `4` — with method `3` for both. An off-by-one there overwrites
-instead of adding.
+The add record and the update record are different only in the attribute
+(`0` and `4`). Both use method `3`. If you use the wrong attribute, you
+overwrite a code and do not add one.
 
-Key `2` is a plain decimal number on every lock except **Sense Pro
-(Walton)**, where the app treats it as packed hex. On the way out of the
-lock, `AccessCode.parseAccessCode` branches on `isWaltonLock` and renders
-the integer with `formatAccessCodeToHexaDecimal`: hex-encode it, uppercase
-it, and if the result contains an `F`, keep only what follows the last
-one — that is the code. If it contains no `F`, the hex digits are instead
-reparsed as a decimal string and zero-padded to the code length. On the
-way in, `SenseBleDeviceService` pads a code shorter than eight digits with
-leading `F` nibbles to eight, then sends the decimal value of that
-eight-nibble hex number:
+Key `2` is a plain decimal number on all locks except **Sense Pro
+(Walton)**. There, the app treats it as packed hex. When it reads from the
+lock, `AccessCode.parseAccessCode` checks `isWaltonLock` and formats the
+integer with `formatAccessCodeToHexaDecimal`. This function changes the
+integer to hex in upper case. If the result contains an `F`, the part after
+the last `F` is the code. If it contains no `F`, the function parses the hex
+digits again as a decimal string and adds leading zeros to the code length.
+When it writes to the lock, `SenseBleDeviceService` adds leading `F` nibbles
+to a code of less than eight digits, to make eight. Then it sends the decimal
+value of that eight-nibble hex number:
 
 ```
-"1234"  ->  "FFFF1234"  ->  4294906420     # what goes on the wire
-4294906420  ->  "FFFF1234"  ->  "1234"      # and comes back
+"1234"  ->  "FFFF1234"  ->  4294906420     # the value sent to the lock
+4294906420  ->  "FFFF1234"  ->  "1234"      # and the value read back
 ```
 
-So on a Sense Pro the integer in key `2` is not the code, and a reader
-that formats it as decimal gets a ten-digit number. Both sites are on the
-CBOR paths — this radio record and the `RemoteCommand` cloud variant for
-Sense — so nothing on the `storage/accesscode` REST path is known to do
-this. Whether a Sense Pro's REST records are packed the same way is
-untested; there is no Sense Pro on this account.
+Thus, on a Sense Pro, the integer in key `2` is not the code. A reader that
+formats it as decimal gets a ten-digit number. Both places are on the CBOR
+paths: this Bluetooth record, and the `RemoteCommand` cloud variant for
+Sense. We know of no code on the `storage/accesscode` REST path that does
+this. We have not tested if the REST records of a Sense Pro use the same
+packing. There is no Sense Pro on this account.
 
 Keys in a lock-state response map:
 
@@ -1596,14 +1609,15 @@ Keys in a lock-state response map:
 | 129 | dual-door paired MAC address |
 | 130 | dual-door config |
 
-These are the keys `SimpleDataUtility` reads, and the same getters serve
-both the lock-state read and the reply to a lock or unlock. Each one checks
-`getKeys().contains(...)` first and falls back to `null` or `INVALID`, so a
-report may omit any of them. Neither lock observed reports **25**, door
-state, since neither has a door position sensor, so tolerating an absent
-key is required rather than defensive.
+`SimpleDataUtility` reads these keys. The same getters read the lock-state
+read and the reply to a lock or unlock. Each getter first checks
+`getKeys().contains(...)`, and returns `null` or `INVALID` if the key is not
+there. Thus, a report can leave out any key. Neither lock that we tested
+reports **25**, door state, because neither has a door position sensor.
+Thus, code must accept a missing key. This is necessary, not only a
+precaution.
 
-A real report carries more than the app reads. From a BE489WB, verbatim:
+A real report has more keys than the app reads. From a BE489WB, exactly:
 
 ```
 {0: 0, 12: 0, 21: 41, 13: 0, 14: 0, 15: 0, 16: 0, 17: 1, 18: 1,
@@ -1612,41 +1626,41 @@ A real report carries more than the app reads. From a BE489WB, verbatim:
 
 | Key | BE489WB | BE499WB2 | Note |
 | --- | --- | --- | --- |
-| 13 | `0` | `0` | unidentified |
-| 15 | `0` | `3` | unidentified; differs by model |
-| 16 | `0` | `0` | unidentified |
-| 18 | `1` | `1` | unidentified, possibly a flag |
-| 19 | `17` | `2` | unidentified; differs by model |
+| 13 | `0` | `0` | not known |
+| 15 | `0` | `3` | not known; different for each model |
+| 16 | `0` | `0` | not known |
+| 18 | `1` | `1` | not known, possibly a flag |
+| 19 | `17` | `2` | not known; different for each model |
 | 20 | firmware version | firmware version | main firmware version |
-| 22 | absent | `2` | unidentified; Encode Plus only |
+| 22 | not present | `2` | not known; Encode Plus only |
 
-Nothing in the app reads any of these — grepping the whole 8.2.0 APK for a
-lookup of those keys finds none — so what writes them cannot be settled
-from the app, and they are recorded as observed rather than mapped. Key 20
-is the same string trait 1 attribute 5 returns; the app fetches the
-firmware version through that trait and ignores the copy in the report.
+The app does not read any of these keys. A search of the full 8.2.0 APK
+finds no code that reads them. Thus, the app cannot tell us what they mean,
+and we record them as we saw them. We do not map them. Key 20 is the same
+string that trait 1 attribute 5 returns. The app reads the firmware version
+from that trait, and ignores the copy in the report.
 
-Keys 15, 19 and 22 differ between the two models but hold steady across
-repeated reads of one lock, so they describe the lock — a capability or a
-configuration — rather than its current state. That is as far as two locks
-settle it.
+Keys 15, 19 and 22 are different on the two models, but do not change
+between reads of one lock. Thus, they probably describe the lock (a
+capability or a configuration), not its current state. Two locks do not
+tell us more than that.
 
-Key 25, door state, has not been seen on either: neither lock has a door
-position sensor fitted, so it remains unobserved rather than confirmed
-absent.
+Neither lock sent key 25, door state, because neither lock has a door
+position sensor. Thus, we have not seen it. We do not know that it is
+absent on other locks.
 
-Note that key 0 is read with `LockState.fromValue`, the raw value — the
-read side treats the number as a value even though the write side sends an
-ordinal. They agree for every state that is ever written.
+The app reads key 0 with `LockState.fromValue`, which is the raw value. The
+read treats the number as a value, but the write sends an ordinal. They are
+the same for each state that the app writes.
 
-Other param keys used during commissioning: `0` commission status /
-SSID / host, `1` password, `2` WiFi security type (value `1` =
-personal), `7` dual-door config, `10` network RSSI.
+Other param keys that commissioning uses: `0` commission status / SSID /
+host, `1` password, `2` WiFi security type (value `1` = personal), `7`
+dual-door config, `10` network RSSI.
 
 ### Operation sequences
 
-Each app operation is a small state machine over `BleOperations`. The
-lock/unlock path, for example, is:
+Each operation of the app is a small state machine over `BleOperations`. For
+example, this is the lock/unlock path:
 
 ```
 connect -> discover services -> subscribe RxData indications
@@ -1658,7 +1672,7 @@ connect -> discover services -> subscribe RxData indications
   -> unsubscribe, disconnect
 ```
 
-Operations the app implements, each a class in
+These are the operations that the app implements. Each one is a class in
 `com.allegion.leopard.bluetooth.operations`:
 
 commissioning (`BleCommission`), lock/unlock (`BleLockUnlock`), deadlock,
@@ -1678,18 +1692,18 @@ wake-up (`BleWakeUp`).
 
 ### Device discovery
 
-Locks do **not** advertise the uWeave service UUID. Their advertisements
-carry no service UUIDs at all, so a scan filtered on the uWeave service
-finds nothing — on `bleak`, setting a service filter discards every
-advertisement that lists no services, which is all of them.
+The locks do **not** advertise the uWeave service UUID. Their advertisements
+have no service UUIDs. Thus, a scan with a filter on the uWeave service finds
+nothing. On `bleak`, a service filter discards all advertisements that have
+no services, and that is all of them.
 
-The app does not filter either: its scanner leaves the `ScanFilter` list
-null and calls `startScan(null, settings, callback)`, then matches on the
+The app also does not use a filter. Its scanner leaves the `ScanFilter` list
+null and calls `startScan(null, settings, callback)`. Then it matches on the
 raw advertisement bytes in `onLeScan`.
 
-What identifies a lock is the manufacturer-specific data under company id
-**`0x013B`** (Allegion), which the app calls `companyData` with the company
-id included:
+A lock is identified by the manufacturer-specific data under company id
+**`0x013B`** (Allegion). The app calls this data `companyData`, and it
+includes the company id:
 
 | Offset | Bytes | Meaning |
 | --- | --- | --- |
@@ -1698,42 +1712,42 @@ id included:
 | 3-4 | | device platform (`MODEL_BYTE1` / `MODEL_BYTE2`) |
 | 5 | | commissioning state, when offset 2 is `01` (`STATUS_BYTE`) |
 | 6 | | security version, when offset 2 is `01` (`SECURITYVERSION_BYTE`) |
-| 9-14 | | MAC address, in the order `attributes.macAddress` reports it |
+| 9-14 | | MAC address, in the same order as `attributes.macAddress` |
 
 The commissioning state at offset 5 is `1` factory-default-reset, `2`
-commissioned, `3` unconnected; `isCommissioned()` is this byte equal
-to `2`. So a client can tell a commissioned lock from one awaiting setup
-without connecting.
+commissioned, or `3` not connected. `isCommissioned()` is true when this byte
+is `2`. Thus, a client can know if a lock is commissioned or waits for setup,
+without a connection.
 
-Offsets 5 and 6 only mean that when the version byte is `1`. For any other
-version the app reads a chain of TLV blocks instead, starting at offset 5:
-at each position a length byte, then a protocol id, then that many bytes of
-body, with a length of `0` ending the chain. Inside a matching block, byte
-0 is the state and byte 1 the security version, and for the ENGAGE protocol
+Offsets 5 and 6 have this meaning only when the version byte is `1`. For
+other versions, the app reads a chain of TLV blocks, from offset 5. At each
+position there is a length byte, then a protocol id, then that number of
+bytes of body. A length of `0` ends the chain. In a matching block, byte 0
+is the state and byte 1 is the security version. For the ENGAGE protocol,
 the top bit of that byte (`0x80`) is a dynamic-MTU flag.
 
-**Nothing else in the payload is read.** Under version `1` the app takes
-the flat layout above and never looks past offset 6, so neither the bytes
-at 7-8 nor the four after the MAC are interpreted anywhere. Three scans of
-one lock showed the MAC identical each time and the bytes after it
-changing, so matching on the MAC is sound and reading anything into the
-rest is not.
+**The app reads nothing else in the payload.** For version `1`, the app reads
+the flat layout above and nothing after offset 6. Thus, the app does not use
+the bytes at 7-8 or the four bytes after the MAC. In three scans of one lock,
+the MAC did not change, and the bytes after it changed. Thus, a match on the
+MAC is safe. Do not give a meaning to the other bytes.
 
-Subtract 2 from each offset for a stack that strips the company id, as
-`bleak`'s `manufacturer_data` and Android's
-`getManufacturerSpecificData` both do: the MAC is then at offset 7.
+If your Bluetooth stack removes the company id, subtract 2 from each offset.
+`bleak`'s `manufacturer_data` and Android's `getManufacturerSpecificData`
+both remove it. The MAC is then at offset 7.
 
-A live BE489WB advertised seventeen bytes under `0x013B` shaped like
-`01 00 09 02 01 00 49 <6 MAC bytes> b5 00 00 00`, and the six bytes at
-stripped offset 7 were exactly the MAC the cloud reported for that device.
-Every field above checks out on it: stripped offset 0 is `01`, so the flat
-layout applies; offsets 1-2 are `00 09`, the Denali platform; offset 3 is
-`02`, commissioned, which it is; offset 4 is `01`.
+A real BE489WB advertised seventeen bytes under `0x013B`, in the format
+`01 00 09 02 01 00 49 <6 MAC bytes> b5 00 00 00`. The six bytes at offset 7
+(after the company id is removed) were exactly the MAC that the cloud
+reported for that device. All the fields above are correct on it. Offset 0
+is `01`, so the flat layout applies. Offsets 1-2 are `00 09`, the Denali
+platform. Offset 3 is `02`, commissioned, which is correct. Offset 4 is
+`01`.
 
-The app reads the same six bytes by absolute position instead, slicing
-advertisement bytes 14 to 20 (`BEGINNING_UID_INDEX` / `ENDING_UID_INDEX`),
-which lands on them only because the preceding structures are a fixed
-length. The structured lookup is the one to reimplement.
+The app reads the same six bytes at fixed positions in the advertisement. It
+takes advertisement bytes 14 to 20 (`BEGINNING_UID_INDEX` /
+`ENDING_UID_INDEX`). This gets the MAC only because the structures before it
+have a fixed length. A new implementation should use the structured lookup.
 
 Platform bytes at offset 3-4, for the lock platforms:
 
@@ -1749,77 +1763,74 @@ Platform bytes at offset 3-4, for the lock platforms:
 | `00 32` | Gainsborough Selene Secure |
 | `00 41` | Schlage Selene Entrance |
 
-The enumeration continues through many other Allegion products that are
-not locks.
+The list continues with many other Allegion products that are not locks.
 
-The advertised MAC is the only identifier that survives every platform:
-macOS reports its own Core Bluetooth handles rather than hardware
-addresses, so a client there has nothing else to match a cloud device
-against.
+The advertised MAC is the only identifier that is available on all
+platforms. macOS reports its own Core Bluetooth handles and not hardware
+addresses. Thus, on macOS, a client has no other value to match with a cloud
+device.
 
 #### `macAddress` is not always the Bluetooth address
 
-`attributes.macAddress` matches what the lock advertises on an Encode, but
-not on an Encode Plus: a BE499WB2 advertised an address unrelated to the
-`macAddress` its cloud document reported, while a BE489WB advertised the
-one it reported. Matching on `macAddress` alone therefore cannot find an
-Encode Plus at all.
+On an Encode, `attributes.macAddress` is the same as the address that the
+lock advertises. On an Encode Plus, it is not. A BE499WB2 advertised an
+address that was not related to the `macAddress` in its cloud document. A
+BE489WB advertised the address in its document. Thus, a match on
+`macAddress` alone cannot find an Encode Plus.
 
-The app knows this and carries a second attribute for it,
-`attributes.deviceUid`. `SenseScanner` fills it in from the advertisement —
-it is the same six bytes as the MAC above — and `Settings.saveLock` matches
-a scanned lock against a stored one with
-`isMacAddressSame(...) || isDeviceUidSame(...)`, where `isDeviceUidSame` is
-gated on **both** devices being Jackalope-family. Consistent with that, a
-live `be489wifi` document carries no `deviceUid` at all.
+The app knows this, and has a second attribute for it,
+`attributes.deviceUid`. `SenseScanner` sets it from the advertisement. It is
+the same six bytes as the MAC above. `Settings.saveLock` compares a scanned
+lock with a stored lock with
+`isMacAddressSame(...) || isDeviceUidSame(...)`. `isDeviceUidSame` applies
+only when **both** devices are in the Jackalope family. This agrees with a
+real `be489wifi` document, which has no `deviceUid`.
 
-So a client should match on `deviceUid` when the document has one and fall
-back to `macAddress`, which is what the app does. Two other places patch
-`macAddress` across records specifically for a Jackalope BLE lock
-(`SyncManager`, `DeviceApiService`), which is the same divergence showing
-up again.
+Thus, a client should match on `deviceUid` when the document has one, and on
+`macAddress` if not. The app does this. Two other places in the app change
+`macAddress` in records only for a Jackalope BLE lock (`SyncManager`,
+`DeviceApiService`). This is the same difference again.
 
-Confirmed on a live account: a `be499wifi2` reports both, with the
-`deviceUid` equal to what that lock advertises and the `macAddress`
-unrelated to it, while a `be489wifi` reports a `macAddress` matching its
-advertisement and no `deviceUid` at all.
+We confirmed this on a real account. A `be499wifi2` reports both. Its
+`deviceUid` is the address that the lock advertises, and its `macAddress` is
+not related to it. A `be489wifi` reports a `macAddress` that matches its
+advertisement, and no `deviceUid`.
 
-**One address, three spellings.** Normalise before comparing:
+**One address, three formats.** Normalize the address before you compare:
 
 | Source | Form |
 | --- | --- |
 | `attributes.macAddress` | colon-separated, upper case — `AA:BB:CC:00:11:22` |
-| `attributes.deviceUid` | bare hex, lower case, no separators — `aabbcc001122` |
+| `attributes.deviceUid` | hex only, lower case, no separators — `aabbcc001122` |
 | the advertisement | six raw bytes |
 
-`deviceUid` is in that form because the app writes it with its own
-`bytesToString`, which appends `Integer.toHexString(b & 255)` zero-padded
-per byte and inserts nothing between them. A client that formats the
-advertisement for display will likely produce a fourth spelling, so
-comparisons want case folded and separators stripped. The same trap
-applies to the serial number, which the cloud reports in lower case while
-the lock advertises it in upper.
+`deviceUid` has this format because the app writes it with its own
+`bytesToString`. This function adds `Integer.toHexString(b & 255)`, with a
+leading zero, for each byte, and puts nothing between them. A client that
+formats the advertisement for display will probably make a fourth format.
+Thus, ignore case and remove separators when you compare. The serial number
+has the same problem. The cloud reports it in lower case, and the lock
+advertises it in upper case.
 
-**The app never matches a lock to a cloud device by name.** Its scanner
-only checks that a name is present at all, and the one place that compares
-a name is `isLegacyDevice`, a `contains("LEOPARD")` test for Sense-era
-hardware. Both locks observed did advertise `SCHLAGE` followed by the last
-eight hex digits of the serial — upper case, where the cloud reports the
-serial in lower — but nothing in the app relies on that, so treat it as
-observed rather than specified.
+**The app never matches a lock to a cloud device by name.** Its scanner only
+checks that a name is present. The only place that compares a name is
+`isLegacyDevice`, a `contains("LEOPARD")` test for Sense-era hardware. Both
+locks that we tested advertised `SCHLAGE` followed by the last eight hex
+digits of the serial number, in upper case. (The cloud reports the serial
+number in lower case.) But the app does not use this, so treat it as a
+result that we saw, not a specification.
 
-It is also not always there. A `be499wifi2` advertised with no name at all
-in one scan and with the serial-derived name in others, so a client that
-leans on the name will intermittently fail to find a lock it found a minute
-earlier. That is the practical reason to prefer `deviceUid`, not just the
-documentary one.
+Also, the name is not always present. A `be499wifi2` advertised with no name
+in one scan, and with the name from the serial number in other scans. Thus,
+a client that depends on the name sometimes cannot find a lock that it found
+one minute before. This is the practical reason to use `deviceUid`, in
+addition to the evidence from the app.
 
-**Do not match on the advertised name regardless.** Several Schlage
-devices advertise similar names, and picking the wrong one is not obvious:
-step 1 of the handshake needs no secret, so a sibling device answers it
-happily and then goes silent at step 2, because the SAT was issued for a
-different lock. A mismatched device is indistinguishable from a protocol
-bug. Decoding the platform bytes guards against this, since they identify
-what answered.
+**Do not match on the advertised name in any case.** Many Schlage devices
+advertise similar names, and it is not easy to see when you have the wrong
+one. Step 1 of the handshake needs no secret. Thus, a different device
+answers it and then stops answering at step 2, because the SAT is for a
+different lock. A wrong device looks the same as a protocol bug. The platform
+bytes prevent this, because they identify the device that answered.
 
-`MultiLockScanner` / `ScanLocksManager` handle multiple locks in range.
+`MultiLockScanner` / `ScanLocksManager` handle more than one lock in range.

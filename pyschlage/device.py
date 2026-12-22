@@ -12,7 +12,7 @@ from .exceptions import NotAuthenticatedError
 
 
 class _MissingAsUnknown(IntEnum):
-    """Base class for enums which map unrecognized values to UNKNOWN."""
+    """Base class for enums that map unknown values to UNKNOWN."""
 
     @classmethod
     def _missing_(cls, value: object) -> "_MissingAsUnknown":
@@ -20,7 +20,7 @@ class _MissingAsUnknown(IntEnum):
 
 
 class AlarmMode(_MissingAsUnknown):
-    """The event an armed lock alarm triggers on."""
+    """The event that starts an armed lock alarm."""
 
     UNKNOWN = -1
     DISABLED = 0
@@ -30,7 +30,7 @@ class AlarmMode(_MissingAsUnknown):
 
 
 class BatteryState(_MissingAsUnknown):
-    """Coarse battery level reported by the lock."""
+    """General battery level that the lock reports."""
 
     UNKNOWN = -1
     NORMAL = 0
@@ -48,7 +48,7 @@ class DoorState(_MissingAsUnknown):
 
 
 class OperatingMode(_MissingAsUnknown):
-    """Which protocol stack the lock is operating under."""
+    """The protocol that the lock uses."""
 
     UNKNOWN = 0
     SCHLAGE = 1
@@ -57,10 +57,10 @@ class OperatingMode(_MissingAsUnknown):
 
 
 class LockState(_MissingAsUnknown):
-    """State of a lock's bolt.
+    """State of the bolt of a lock.
 
-    Not every lock reports every value: the states beyond ``JAMMED`` only come
-    from newer models. The Bluetooth LE protocol carries these same values.
+    Not all locks report all values. Only newer models report the states after
+    ``JAMMED``. The Bluetooth LE protocol uses the same values.
     """
 
     INVALID = -1
@@ -76,9 +76,9 @@ class LockState(_MissingAsUnknown):
 class DeviceType(str, Enum):
     """Known device types.
 
-    Values are the ``devicetypeId`` prefix reported by the API. The full
-    ``devicetypeId`` also carries a transport suffix (``ble``, ``wifi`` or
-    ``wb``) and, on later hardware revisions, a generation number, e.g.
+    The values are the ``devicetypeId`` prefixes that the API reports. The
+    full ``devicetypeId`` also has a transport suffix (``ble``, ``wifi`` or
+    ``wb``). Newer hardware also has a generation number, for example
     ``be489wifi2``.
     """
 
@@ -106,9 +106,9 @@ WIFI_DEVICE_TYPES = (
     DeviceType.SCHLAGE_SELENE_ENTRANCE,
     DeviceType.SCHLAGE_SELENE_SECURE,
 )
-"""``devicetypeId`` prefixes of devices that talk to the cloud service
-directly over WiFi. Devices not listed here are reached indirectly, via a
-bridge, which requires a different write path."""
+"""``devicetypeId`` prefixes of devices that connect to the cloud service
+directly over WiFi. Other devices connect through a bridge. Writes to them use
+a different method."""
 
 
 @dataclass

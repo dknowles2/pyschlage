@@ -18,7 +18,7 @@ from .request import Request
 
 @dataclass
 class Mutable:
-    """Base class for models which have mutable state."""
+    """Base class for models that have mutable state."""
 
     _mu: Mutex = field(init=False, repr=False, compare=False, default_factory=Mutex)
     _auth: Auth | None = field(default=None, repr=False)
@@ -48,7 +48,7 @@ class Mutable:
 
 
 def send(auth: Auth, request: Request) -> Response:
-    """Issues a request against the Schlage WiFi cloud service.
+    """Sends a request to the Schlage WiFi cloud service.
 
     :meta private:
     """
@@ -61,7 +61,7 @@ def fromisoformat(dt: str) -> datetime:
 
 
 def redact(json: dict[Any, Any], *, allowed: list[str]) -> dict[str, Any]:
-    """Returns a copy of the given JSON dict with non-allowed keys redacted."""
+    """Returns a copy of the JSON dict with all keys not in the allowlist redacted."""
     if len(allowed) == 1 and allowed[0] == "*":
         return deepcopy(json)
 

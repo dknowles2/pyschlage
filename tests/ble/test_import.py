@@ -10,7 +10,7 @@ import pytest
 def import_without(module: str) -> None:
     """Imports pyschlage.ble afresh, with one module made unimportable."""
     with mock.patch.dict(sys.modules):
-        # Submodules too: one still cached would import without its parent.
+        # Also remove submodules. A cached submodule would import without its parent.
         stale = ("pyschlage.ble", module)
         for name in list(sys.modules):
             if name in stale or name.startswith(tuple(f"{s}." for s in stale)):

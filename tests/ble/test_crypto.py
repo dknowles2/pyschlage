@@ -1,9 +1,9 @@
 """Tests for the uWeave session cryptography.
 
-Where a construction can be expressed another way, these tests recompute it
-with the standard library rather than asserting what the implementation
-happens to produce. That checks the code against the documented construction;
-it cannot check the documented construction against a real lock.
+Where possible, these tests calculate each value again with the standard
+library. They do not only compare with the output of the implementation. This
+checks the code against the documented method. It cannot check the documented
+method against a real lock.
 """
 
 import hashlib
@@ -58,8 +58,8 @@ class TestMacaroon:
         assert crypto.Macaroon.decode(wrapped) == macaroon
 
     def test_encodes_two_top_level_items(self) -> None:
-        # The caveats and the tag follow one another; an array holding both
-        # would not decode on the lock.
+        # The tag comes immediately after the caveats. The lock cannot decode
+        # one array that holds both.
         macaroon = crypto.Macaroon(caveats=[b"\x14"], tag=SAT_TAG)
         encoded = macaroon.encode()
         assert encoded == cbor2.dumps([b"\x14"]) + cbor2.dumps(SAT_TAG)
@@ -69,8 +69,8 @@ class TestMacaroon:
         assert decoder.decode() == SAT_TAG
 
     def test_matches_the_shape_of_a_real_sat(self) -> None:
-        # A live SAT is one outer byte string whose first inner byte is 0x82,
-        # the header of a two-element array, with the tag following it.
+        # A real SAT is one outer byte string. Its first inner byte is 0x82,
+        # the header of a two-element array. The tag comes after the array.
         macaroon = crypto.Macaroon(caveats=[b"\x01", b"\x02"], tag=SAT_TAG)
         sat = cbor2.dumps(macaroon.encode())
         inner = cbor2.loads(sat)
@@ -79,7 +79,7 @@ class TestMacaroon:
         assert crypto.Macaroon.decode(sat) == macaroon
 
     def test_a_33_byte_macaroon_wraps_as_a_two_byte_header(self) -> None:
-        # The observed SAT is 35 bytes on the wire: 0x58 0x21 then 33 bytes.
+        # The SAT that we saw has 35 bytes: 0x58 0x21 and then 33 bytes.
         sat = cbor2.dumps(bytes(33))
         assert sat[:2] == bytes([0x58, 0x21])
         assert len(sat) == 35
@@ -190,8 +190,9 @@ class TestRecordCipher:
         return crypto.RecordCipher(key, session_id)
 
     def test_round_trip(self) -> None:
-        # One cipher encrypts and another decrypts, since the two directions
-        # have separate counters and a real session has one cipher per end.
+        # One cipher encrypts and a different cipher decrypts. The two
+        # directions have separate counters, and a real session has one cipher
+        # at each end.
         record = cbor2.dumps({1: 5, 2: 1})
         sealed = self.cipher().encrypt(record)
         assert sealed != record
@@ -209,7 +210,7 @@ class TestRecordCipher:
         assert cipher._counters == {crypto.APP_TO_LOCK: 1, crypto.LOCK_TO_APP: 1}
         first = cipher.encrypt(b"a")
         second = cipher.encrypt(b"a")
-        # Same plaintext, different nonce, so different ciphertext.
+        # Same plaintext and a different nonce give a different ciphertext.
         assert first != second
 
     def test_directions_have_separate_counters(self) -> None:
@@ -229,7 +230,7 @@ class TestRecordCipher:
             self.cipher().decrypt(bytes(crypto.MAC_LEN - 1))
 
     def test_has_no_way_to_restart_the_counters(self) -> None:
-        # Restarting them under a live key would repeat EAX nonces.
+        # If the counters started again with the same key, EAX nonces would repeat.
         assert not hasattr(self.cipher(), "reset")
 
     def test_counter_overflow_is_refused(self) -> None:
