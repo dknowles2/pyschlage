@@ -29,11 +29,11 @@ UNKNOWN = "__unknown__"
 
 
 class NotificationFields(TypedDict):
-    """The fields of a notification parsed out of its JSON representation.
+    """The fields of a notification, read from its JSON representation.
 
-    Splatting this into a model's constructor is checked, so a model that
-    consumes :func:`notification_fields` has to accept exactly these fields
-    with these types.
+    The type checker checks ``**fields`` when it is given to a model
+    constructor. Thus, a model that uses :func:`notification_fields` must
+    accept these fields with these types, and no others.
 
     :meta private:
     """
@@ -49,12 +49,11 @@ class NotificationFields(TypedDict):
 
 
 def notification_fields(json: payload.NotificationJson) -> NotificationFields:
-    """Maps a notification's JSON representation onto :class:`Notification`'s
-    field names.
+    """Maps the JSON representation of a notification to the field names of
+    :class:`Notification`.
 
-    Every read of the cloud service's notification JSON happens here, so that
-    other model layers can reuse the mapping rather than growing a second copy
-    of it.
+    All notification JSON from the cloud service is read here. Thus, the sync
+    and async models use the same mapping, and there is no second copy.
 
     :meta private:
     """
@@ -71,11 +70,11 @@ def notification_fields(json: payload.NotificationJson) -> NotificationFields:
 
 
 def id_for_access_code(user_id: str, access_code_id: str | None) -> str:
-    """Returns the notification id used for an access code's notification.
+    """Returns the id of the notification for an access code.
 
-    The cloud service has no direct link between an access code and the
-    notification that fires when it is used; the two are associated purely by
-    this id convention.
+    In the cloud service, an access code has no direct link to the
+    notification that is sent when the code is used. Only this id format
+    connects them.
 
     :meta private:
     """
@@ -92,9 +91,8 @@ def notification_to_json(
 ) -> dict[str, Any]:
     """Returns the JSON representation of a notification.
 
-    Every write of the cloud service's notification JSON happens here, so that
-    other model layers can reuse the mapping rather than growing a second copy
-    of it.
+    All notification JSON for the cloud service is made here. Thus, the sync
+    and async models use the same mapping, and there is no second copy.
 
     :meta private:
     """
@@ -117,22 +115,22 @@ class Notification(Mutable):
     """Unique identifier for the notification."""
 
     user_id: str | None = None
-    """Unique identifier for the user this notification is scoped to."""
+    """Unique identifier for the user that this notification is for."""
 
     device_id: str | None = None
-    """Unique identifier for the device this notification is scoped to."""
+    """Unique identifier for the device that this notification is for."""
 
     device_type: str | None = None
-    """The device type of the device this notification is scoped to."""
+    """The device type of the device that this notification is for."""
 
     notification_type: str = UNKNOWN
-    """The kind of event this notification fires for, e.g. :data:`ON_UNLOCK_ACTION`."""
+    """The type of event that sends this notification, e.g. :data:`ON_UNLOCK_ACTION`."""
 
     active: bool = False
     """Whether the notification is currently enabled."""
 
     filter_value: str | None = None
-    """Optional value used to further scope which events trigger the notification."""
+    """Optional value that limits which events send the notification."""
 
     created_at: datetime | None = None
     """The UTC time at which the notification was created."""
@@ -155,7 +153,7 @@ class Notification(Mutable):
         )
 
     def to_json(self) -> dict[str, Any]:
-        """Returns a JSON dict with this Notification's mutable properties."""
+        """Returns a JSON dict with the mutable properties of this Notification."""
         return notification_to_json(
             notification_id=self.notification_id,
             device_type=self.device_type,

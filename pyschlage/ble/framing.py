@@ -1,15 +1,17 @@
 """Packet framing for uWeave's GATT transport.
 
-Records are split across 20-byte GATT writes: a one-byte header plus up to 19
-bytes of payload. The header's high nibble is a three-bit sequence counter
-that increments per packet and wraps at 8; the low nibble says which part of a
-record the packet carries.
+Each record is split into GATT writes of 20 bytes. Each write has a one-byte
+header and a payload of up to 19 bytes. The high nibble of the header holds a
+three-bit sequence counter. The counter increases by one for each packet and
+goes back to 0 after 7. The low nibble tells which part of a record the packet
+holds.
 
-The 19 bytes are the protocol's, not the link's. The app hardcodes them and
-never consults the negotiated MTU. It does carry a dynamic-MTU flag, but only
-in the newer advertisement layout, so a lock advertising the older one gives
-it nowhere to read that flag from and 19 is all there is. A BE489WB
-negotiating a 247-byte MTU still wanted a 37-byte record split in two.
+The protocol sets the 19-byte limit, not the Bluetooth link. The app uses a
+fixed value of 19 and does not read the negotiated MTU. The app can read a
+dynamic-MTU flag, but only from the newer advertisement layout. A lock that
+uses the older layout does not send this flag, so the limit stays at 19. A
+BE489WB that negotiated an MTU of 247 bytes still required a 37-byte record in
+two packets.
 """
 
 from __future__ import annotations
@@ -38,9 +40,9 @@ CONNECTION_REQUEST = 0x1
 MAX_RECORD_SIZE = 4096
 """Largest record that will be reassembled.
 
-Nothing documents how long a record a lock may send. The app caps the blocks it
-writes at 1024 bytes, so this leaves room above that while still stopping a
-peripheral that never finishes a record.
+No source gives the maximum length of a record from a lock. The app writes
+blocks of 1024 bytes or less. This limit is larger than that, but it stops a
+device that never completes a record.
 """
 
 _COUNTER_WRAP = 8
@@ -80,10 +82,10 @@ class Packetizer:
     def connection_request(self, body: bytes) -> bytes:
         """Frames an app-initiated connection request.
 
-        This one is special: it sets the high bit of the counter nibble, uses a
-        low nibble of zero rather than the :data:`CONNECTION_REQUEST` the lock
-        uses in the other direction, and is written unfragmented however long
-        it is.
+        This packet is different from the others. It sets the high bit of the
+        counter nibble. Its low nibble is zero, not the
+        :data:`CONNECTION_REQUEST` value that the lock sends. It is always
+        written as one packet, whatever its length.
 
         :param body: The raw connection request body.
         :type body: bytes
@@ -97,10 +99,11 @@ class Packetizer:
 class Reassembler:
     """Reassembles records from the packets a lock sends.
 
-    The sequence counter is checked between the packets of one record, where a
-    gap would silently corrupt it. It is not checked from one record to the
-    next: the app never looks at it, so nothing establishes that a lock keeps
-    it continuous there, and a lost record already fails to decrypt.
+    The sequence counter is checked between the packets of one record. A gap
+    there would corrupt the record without an error. The counter is not
+    checked between records, for two reasons. The app does not check it, so
+    we do not know if a lock keeps it continuous. Also, a lost record already
+    causes a decryption error.
     """
 
     def __init__(self) -> None:
@@ -119,15 +122,15 @@ class Reassembler:
             with it, or the record is longer than :data:`MAX_RECORD_SIZE`. Any
             partial record is discarded.
         """
-        # Taken out of the instance, so that every path below which does not
-        # put it back, the errors included, discards the partial record.
+        # Remove the buffer from the instance. Only a successful partial read
+        # puts it back, so all other paths (errors too) discard it.
         buffer, self._buffer = self._buffer, None
         if not packet:
             raise ValueError("packet is empty")
 
         role = packet[0] & 0x0F
-        # The high bit of the header marks a control packet rather than being
-        # part of the counter.
+        # The high bit of the header marks a control packet. It is not part
+        # of the counter.
         counter = (packet[0] >> 4) % _COUNTER_WRAP
         payload = packet[1:]
 

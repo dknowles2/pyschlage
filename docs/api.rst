@@ -5,10 +5,8 @@ API Reference
 Main API
 --------
 
-The main entry-point into pyschlage is through the
-:class:`pyschlage.Schlage <pyschlage.Schlage>` object.
-From there you can access the locks associated with a
-Schlage account, and interact with them directly.
+Start with the :class:`pyschlage.Schlage <pyschlage.Schlage>` object. With
+it, you can get the locks of a Schlage account and operate them.
 
 .. autoclass:: pyschlage.Schlage
    :members:
@@ -18,10 +16,9 @@ Schlage account, and interact with them directly.
 Authentication
 --------------
 
-Creating a :class:`Schlage <pyschlage.Schlage>`
-object first requires creating an authentication and
-transport object, which is encapsulated in the
-:class:`pyschlage.Auth <pyschlage.Auth>` object.
+Before you make a :class:`Schlage <pyschlage.Schlage>` object, make a
+:class:`pyschlage.Auth <pyschlage.Auth>` object. It handles authentication
+and sends the requests.
 
 .. autoclass:: pyschlage.Auth
    :members:
@@ -31,10 +28,9 @@ transport object, which is encapsulated in the
 Locks
 -----
 
-The :class:`Schlage <pyschlage.Schlage>` object
-provides access to :class:`Lock <pyschlage.lock.Lock>`
-objects. Each instance of a :class:`Lock <pyschlage.lock.Lock>`
-itself can fetch additional data such as
+The :class:`Schlage <pyschlage.Schlage>` object gives you
+:class:`Lock <pyschlage.lock.Lock>` objects. Each
+:class:`Lock <pyschlage.lock.Lock>` can fetch more data, such as
 :class:`access codes <pyschlage.code.AccessCode>` and
 :class:`log entries <pyschlage.log.LockLog>`.
 
@@ -79,9 +75,9 @@ itself can fetch additional data such as
 Device attributes
 -----------------
 
-Several :class:`Lock <pyschlage.lock.Lock>` attributes are reported as
-enumerations. Values the lock reports that are not listed here are mapped
-to ``UNKNOWN``.
+Some :class:`Lock <pyschlage.lock.Lock>` attributes are enumerations. If
+the lock reports a value that is not in this list, the value becomes
+``UNKNOWN``.
 
 .. autoclass:: pyschlage.device.DeviceType
    :members:
@@ -111,9 +107,8 @@ to ``UNKNOWN``.
 Users
 -----
 
-The :class:`Schlage <pyschlage.Schlage>` object's
-:meth:`users() <pyschlage.Schlage.users>` method, as well as the
-:attr:`Lock.users <pyschlage.lock.Lock.users>` attribute, return
+The :meth:`Schlage.users() <pyschlage.Schlage.users>` method and the
+:attr:`Lock.users <pyschlage.lock.Lock.users>` attribute return
 :class:`User <pyschlage.user.User>` objects.
 
 .. autoclass:: pyschlage.user.User
@@ -124,16 +119,16 @@ The :class:`Schlage <pyschlage.Schlage>` object's
 Asynchronous API
 ----------------
 
-:mod:`pyschlage.aio` is an asynchronous equivalent of the API above, for
-callers running inside an event loop. It is a separate surface rather than a
-replacement: the synchronous API is unchanged and both are supported.
+:mod:`pyschlage.aio` is an asynchronous version of the API above, for code
+that runs in an event loop. It does not replace the synchronous API. The
+synchronous API does not change, and we support both.
 
-It differs in shape as well as in being awaitable. The models are immutable
-snapshots that only hold state, and the
-:class:`Schlage <pyschlage.aio.Schlage>` client owns every request; a method
-that changes a lock returns the updated snapshot rather than modifying the one
-it was given. Two snapshots describing the same state compare equal, so a
-caller can cheaply tell whether anything changed.
+The asynchronous API is also different in its design. The models are
+immutable snapshots that only hold state. The
+:class:`Schlage <pyschlage.aio.Schlage>` client sends all requests. A method
+that changes a lock returns an updated snapshot. It does not change the
+snapshot that you gave it. Two snapshots with the same state are equal, so it
+is easy to find if something changed.
 
 .. code-block:: python
 
@@ -161,12 +156,12 @@ caller can cheaply tell whether anything changed.
    :members:
    :undoc-members:
 
-Lock writes go through a :class:`LockBackend <pyschlage.aio.LockBackend>`,
-which is how the library reaches a lock to change it. The cloud service is one
-way; a direct Bluetooth LE connection will be another. Both take and return
-snapshots, so a caller cannot tell from the result which way it went. Only the
-operations every backend can carry out live there — access codes, logs, users
-and notifications are cloud-only and stay on
+Lock writes go through a :class:`LockBackend <pyschlage.aio.LockBackend>`.
+The backend connects to the lock to change it. The library can use the cloud
+service or a direct Bluetooth LE connection. Both backends take and return
+snapshots, so the result does not show which backend was used. A backend has
+only the operations that all backends can do. Access codes, logs, users and
+notifications are available only from the cloud, so they are on
 :class:`Schlage <pyschlage.aio.Schlage>`.
 
 .. autoclass:: pyschlage.aio.LockBackend
@@ -180,10 +175,10 @@ and notifications are cloud-only and stay on
    :members:
    :undoc-members:
 
-The network seam is a :class:`Transport <pyschlage.aio.Transport>`. Supply an
-implementation of it to :meth:`Schlage.from_transport
-<pyschlage.aio.Schlage.from_transport>` to reach the service some other way,
-or to stub out HTTP entirely in tests.
+A :class:`Transport <pyschlage.aio.Transport>` is the layer between the
+client and the network. To connect to the service in a different way, or to
+replace HTTP in tests, give your own implementation to
+:meth:`Schlage.from_transport <pyschlage.aio.Schlage.from_transport>`.
 
 .. autoclass:: pyschlage.aio.Transport
    :members:
@@ -198,33 +193,36 @@ Bluetooth LE
 
 .. note::
 
-   Exercised against a BE489WB and a BE499WB2: discovery, the session
-   handshake, trait and settings reads, the lock-state read, and moving the
-   bolt in both directions. Three things are not covered. A lock asking for a
-   freshly minted Cloud Access Token has never been seen, so that branch has
-   run only as far as a lock refusing a token it did not ask for. Access codes
-   are deliberately not implemented over Bluetooth and stay the cloud
-   service's business. And a lock will not always grant a fresh connection
-   immediately after an authorized session, so a caller that reconnects at
-   once should expect to retry.
+   We tested this on a BE489WB and a BE499WB2: discovery, the session
+   handshake, trait and setting reads, the lock-state read, and lock and
+   unlock of the bolt. Three things are not tested:
 
-Locks speak Google's uWeave over Bluetooth LE: CBOR-encoded RPC records over
-two GATT characteristics, inside an AES-EAX session authorized by macaroons
-the cloud service issues. ``PROTOCOL.md`` in the repository documents what is
-known of the protocol.
+   - We have not seen a lock ask for a new Cloud Access Token. We tested that
+     path only to the point where a lock refused a token that it did not ask
+     for.
+   - Access codes are intentionally not available over Bluetooth. Use the
+     cloud service for them.
+   - A lock does not always accept a new connection immediately after an
+     authorized session. If you connect again immediately, be ready to retry.
+
+Over Bluetooth LE, the locks use Google's uWeave protocol. uWeave sends
+CBOR-encoded RPC records through two GATT characteristics. An AES-EAX session
+encrypts the records. The cloud service issues the macaroon tokens that
+authorize the session. ``PROTOCOL.md`` in the repository records what we know
+about the protocol.
 
 .. automodule:: pyschlage.ble
    :no-members:
 
-:func:`pyschlage.ble.find_lock` scans for a lock and
-:func:`pyschlage.ble.connect` connects to it, runs the session handshake and
-yields a :class:`BleBackend <pyschlage.ble.BleBackend>`, which is a
-:class:`LockBackend <pyschlage.aio.LockBackend>` like any other. It needs the
-lock's session tokens, which come from the cloud service as
+:func:`pyschlage.ble.find_lock` scans for a lock.
+:func:`pyschlage.ble.connect` connects to the lock, runs the session
+handshake, and yields a :class:`BleBackend <pyschlage.ble.BleBackend>`. This
+is a usual :class:`LockBackend <pyschlage.aio.LockBackend>`. It needs the
+session tokens of the lock. The cloud service gives them as
 :attr:`Lock.sat <pyschlage.aio.Lock.sat>` and
-:attr:`Lock.cat <pyschlage.aio.Lock.cat>`. Treat both as secrets. A lock may
-also ask for a freshly minted token, which
-:meth:`Schlage.mint_cat <pyschlage.aio.Schlage.mint_cat>` supplies.
+:attr:`Lock.cat <pyschlage.aio.Lock.cat>`. Keep both secret. A lock can also
+ask for a new token. :meth:`Schlage.mint_cat <pyschlage.aio.Schlage.mint_cat>`
+gets one.
 
 .. code-block:: python
 

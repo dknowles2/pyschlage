@@ -1,53 +1,55 @@
 """Bluetooth LE support for Schlage locks.
 
-The locks speak Google's uWeave: CBOR-encoded RPC records over two GATT
-characteristics, inside an AES-EAX session authorized by macaroons the cloud
-service issues. ``PROTOCOL.md`` documents what is known of it.
+The locks use Google's uWeave protocol. uWeave sends CBOR-encoded RPC records
+through two GATT characteristics. An AES-EAX session encrypts the records. The
+cloud service issues the macaroon tokens that authorize the session.
+``PROTOCOL.md`` records what we know about the protocol.
 
 This package needs the ``ble`` extra::
 
     pip install pyschlage[ble]
 
-This has been exercised against real locks. A BE489WB and a BE499WB2 each ran
-the whole protocol: discovery, the handshake, an authorized session, trait and
-settings reads, the lock-state read, locking and unlocking the bolt, and
-writing a setting and putting it back.
+We tested this package on real locks. A BE489WB and a BE499WB2 each completed
+the full protocol: discovery, the handshake, an authorized session, trait and
+setting reads, the lock-state read, lock and unlock of the bolt, and a setting
+write that was then set back.
 
-Two paths have never run against hardware. Minting a fresh CAT has not,
-because both locks left the flag asking for one clear on every attempt. And
-access codes, logs and commissioning are not implemented at all, their
-parameters never having been established.
+Two paths have not run on a lock. The first is the request for a new CAT: on
+every attempt, both locks sent a flag of zero, so they did not ask for one.
+The second is access codes, logs and commissioning. This package does not
+implement them, because we do not know their parameters.
 
-``scripts/ble_probe.py`` in the repository walks the whole protocol a stage at
-a time against a real lock, and is read-only unless asked otherwise.
+``scripts/ble_probe.py`` in the repository runs the protocol on a real lock one
+stage at a time. It does not change the lock unless you tell it to.
 
 .. note::
 
-   Three things to know when reaching for this.
+   Three things to know before you use this package.
 
-   Use :func:`find_lock` rather than matching on anything yourself. It takes
-   three identifiers because none works everywhere. A BE489WB advertises the
-   address in ``macAddress``; an Encode Plus advertises its Bluetooth radio's
-   instead, which the cloud reports separately as
-   :attr:`~pyschlage.aio.Lock.device_uid`; and failing both there is the name
-   a lock derives from its serial, which is an observation with no second
-   source and is not always advertised at all. Matching on a name merely
-   looking Schlage-ish is worse than not matching -- a lock that is not the
-   one whose SAT you hold answers the handshake's first step and then goes
-   silent, which is indistinguishable from a protocol bug.
+   Use :func:`find_lock` to find a lock. Do not match on values yourself. The
+   function uses three identifiers, because no one identifier works on all
+   locks. A BE489WB advertises the address in ``macAddress``. An Encode Plus
+   advertises the address of its Bluetooth radio, which the cloud reports
+   separately as :attr:`~pyschlage.aio.Lock.device_uid`. If neither matches,
+   the function uses the name that a lock makes from its serial number. Only
+   one source confirms this name, and some locks do not always advertise it.
+   Do not match on a name only because it looks like a Schlage name. A
+   different lock can answer the first step of the handshake and then stop
+   answering, because your SAT is for a different lock. This looks the same
+   as a protocol bug.
 
-   A record the lock sends that fails to decrypt, or that arrives
-   unexpectedly, advances the receive counter and desynchronises the session
-   for good. The app behaves the same way, so this may be inherent. A call
-   that fails this way, times out or is cancelled therefore closes the
-   session; recovery is a new one.
+   If a record from the lock does not decrypt, or arrives when no record is
+   expected, the receive counter still moves forward. After that, the session
+   cannot decrypt more records. The app has the same problem, so the protocol
+   possibly causes it. Thus, a call that fails in this way, times out, or is
+   cancelled closes the session. To continue, open a new session.
 
-   A lock does not always grant a fresh connection straight after one has
-   been **authorized**: a BE489WB answered a second connection's request with
-   nothing at all, having just run a full session, and did answer one when
-   the previous connection had stopped at the handshake. So expect to
-   reconnect, and do not read a silent lock as a protocol failure without
-   checking what held the link a moment earlier.
+   A lock does not always accept a new connection immediately after an
+   **authorized** session. A BE489WB did not answer a second connection
+   immediately after a full session. It did answer when the previous
+   connection stopped during the handshake. Thus, be ready to connect again.
+   If a lock does not answer, first find out which device was connected to it
+   a short time before. Do not assume that the protocol failed.
 """
 
 try:

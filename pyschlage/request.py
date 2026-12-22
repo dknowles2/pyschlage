@@ -1,9 +1,8 @@
-"""Requests issued against the Schlage WiFi cloud service.
+"""Requests to the Schlage WiFi cloud service.
 
-This module is the single place that knows the service's paths, query
-parameters and command names. It depends on nothing else in the package, so
-that other API layers can reuse the request shapes rather than growing a
-second copy of them.
+Only this module knows the paths, query parameters and command names of the
+service. It does not import other modules of the package. Thus, the sync and
+async APIs use the same requests, and there is no second copy.
 
 :meta private:
 """
@@ -13,17 +12,17 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 CATSTAR_BASE_URL = "https://catstar.allegion.yonomi.cloud/v1"
-"""Root of the service that mints per-session CATs for BLE connections.
+"""Root URL of the service that makes a CAT for each BLE session.
 
-The main API root lives in :data:`pyschlage.auth.BASE_URL`; this one is here
-because it is only ever a request target.
+The main API root URL is :data:`pyschlage.auth.BASE_URL`. This one is here
+because only requests use it.
 """
 
 ADD_ACCESS_CODE = "addaccesscode"
 """Command that adds an access code to a lock."""
 
 CHANGE_LOCK_STATE = "changelockstate"
-"""Command that locks or unlocks a bridge-attached lock."""
+"""Command that locks or unlocks a lock connected through a bridge."""
 
 DELETE_ACCESS_CODE = "deleteaccesscode"
 """Command that deletes an access code from a lock."""
@@ -33,7 +32,7 @@ UPDATE_ACCESS_CODE = "updateaccesscode"
 
 
 class Request(NamedTuple):
-    """A request against the Schlage WiFi cloud service.
+    """A request to the Schlage WiFi cloud service.
 
     :meta private:
     """
@@ -51,9 +50,9 @@ class Request(NamedTuple):
     """The JSON request body, if any."""
 
     base_url: str | None = None
-    """The API root to issue this request against.
+    """The API root URL for this request.
 
-    None means the main API root, which is all but a handful of requests.
+    None means the main API root URL. Almost all requests use it.
     """
 
     @property
@@ -89,7 +88,7 @@ def get_lock(device_id: str) -> Request:
 
 
 def put_lock_attributes(device_id: str, attributes: dict[str, Any]) -> Request:
-    """Returns a request that writes a lock's attributes.
+    """Returns a request that writes the attributes of a lock.
 
     :meta private:
     """
@@ -109,7 +108,7 @@ def send_command(device_id: str, command: str, data: dict[str, Any]) -> Request:
 def change_lock_state(
     device_id: str, *, cat: str, user_id: str, lock_state: int
 ) -> Request:
-    """Returns a request that locks or unlocks a bridge-attached lock.
+    """Returns a request that locks or unlocks a lock connected through a bridge.
 
     :meta private:
     """
@@ -128,7 +127,7 @@ def change_lock_state(
 def get_logs(
     device_id: str, *, limit: int | None = None, sort_desc: bool = False
 ) -> Request:
-    """Returns a request that fetches a lock's activity logs.
+    """Returns a request that fetches the activity logs of a lock.
 
     :meta private:
     """
@@ -141,32 +140,33 @@ def get_logs(
 
 
 def mint_cat(device_id: str, value: str) -> Request:
-    """Returns a request that mints a per-session CAT for a BLE connection.
+    """Returns a request that gets a new CAT for one BLE session.
 
-    The lock asks for a fresh token during the BLE session handshake, rather
-    than accepting the one in the device's attributes. ``value`` is the hex of
-    the flag byte the lock replied with followed by its random nonce; the
-    response is ``{"CAT": "<hex>"}``.
+    During the BLE handshake, a lock can ask for a new token and not accept
+    the token in the device attributes. ``value`` is the hex of the flag byte
+    from the lock, followed by its random nonce. The response is
+    ``{"CAT": "<hex>"}``.
 
-    The token that comes back is a macaroon like the one in the device's
-    attributes, and markedly larger: against a BE489WB's account, 99 bytes
-    with 13 caveats where the attributes token is 46 with 6. So nothing should
-    assume a CAT's size.
+    The returned token is a macaroon, like the token in the device
+    attributes, but it is much larger. For a BE489WB, the new token had 99
+    bytes and 13 caveats. The token in the attributes had 46 bytes and 6
+    caveats. Do not assume the size of a CAT.
 
-    The service mints against any value, including a flag byte of 0 and a
-    fabricated nonce, having no way to know what a lock asked for. The lock
-    does check: offered a token minted against a nonce it never issued, a
-    BE489WB dropped the connection rather than authorizing. So the binding to
-    the challenge is real, and it is the lock that enforces it, not this
-    endpoint. Nothing should treat a minted CAT as authority on its own.
+    The service makes a token for any value, also for a flag byte of 0 and a
+    nonce that we made up. It cannot know what the lock asked for. The lock
+    does check the token. We gave a BE489WB a token made for a nonce that the
+    lock did not send. The lock disconnected and did not authorize the
+    session. Thus, the token is bound to the challenge, and the lock (not this
+    endpoint) enforces it. Do not trust a new CAT only because the service
+    made it.
 
-    When a lock asks is not known. The flag is the lock's own state, settled
-    before the app has sent anything but its nonce, and no app operation
-    requests a challenge, so this path cannot be provoked on demand. The
-    attributes CAT changing in every pushed device document is the service
-    re-minting it per document rather than a refresh the client takes part in,
-    which leaves a token aged out against what the service now issues as the
-    likeliest trigger.
+    We do not know when a lock asks for a new token. The lock sets the flag
+    before the app sends more than its nonce, and no app operation asks for a
+    challenge. Thus, we cannot cause this request. The CAT in the attributes
+    changes in each pushed device document, because the service makes a new
+    one for each document. The client does not take part in this. The most
+    probable cause is that the token of the lock is older than the tokens
+    that the service now issues.
 
     :meta private:
     """
@@ -195,10 +195,10 @@ def get_users() -> Request:
 
 
 def get_access_codes(device_id: str, *, limit: int) -> Request:
-    """Returns a request that fetches a lock's access codes.
+    """Returns a request that fetches the access codes of a lock.
 
-    ``limit`` is required rather than defaulted, so that no caller can send
-    this without one; the app always does.
+    ``limit`` is required and has no default. Thus, all callers must send it,
+    as the app does.
 
     :meta private:
     """
@@ -208,7 +208,7 @@ def get_access_codes(device_id: str, *, limit: int) -> Request:
 
 
 def get_notifications(device_id: str) -> Request:
-    """Returns a request that fetches a device's notifications.
+    """Returns a request that fetches the notifications of a device.
 
     :meta private:
     """
@@ -235,9 +235,9 @@ def update_notification(
 ) -> Request:
     """Returns a request that updates an existing notification.
 
-    The service addresses an update by the notification's id. A notification it
-    no longer has answers 404, which callers treat as a reason to create it
-    instead.
+    The service finds the notification to update by its id. If the service
+    does not have the notification, it returns 404. Callers then make the
+    notification.
 
     :meta private:
     """

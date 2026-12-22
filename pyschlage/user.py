@@ -22,7 +22,7 @@ class User:
     """Unique identifier for the user."""
 
     role: str | None = None
-    """The user's role for the lock (e.g. ``"owner"`` or ``"guest"``)."""
+    """The role of the user for the lock (e.g. ``"owner"`` or ``"guest"``)."""
 
     @classmethod
     def from_json(cls, json: dict[str, Any]) -> User:

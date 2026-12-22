@@ -39,10 +39,11 @@ def _device_id(lock: Lock | str) -> str:
 class Schlage:
     """Asynchronous API for interacting with the Schlage WiFi cloud service.
 
-    State is returned as frozen snapshots. Methods that change a lock return
-    an updated :class:`pyschlage.aio.Lock` and leave the one passed in as it
-    was. The values a snapshot holds, such as its users, schedules and lock
-    state metadata, are ordinary objects; treat them as read-only.
+    State is returned as frozen snapshots. A method that changes a lock
+    returns an updated :class:`pyschlage.aio.Lock`. It does not change the
+    lock that you gave it. The values in a snapshot, such as its users,
+    schedules and lock state metadata, are usual objects that you can change.
+    Do not change them.
     """
 
     def __init__(
@@ -55,15 +56,15 @@ class Schlage:
     ) -> None:
         """Instantiates a Schlage API object.
 
-        Prefer :func:`pyschlage.aio.connect` or :meth:`authenticate`; this
-        constructor is for tests and custom transports.
+        Usually, use :func:`pyschlage.aio.connect` or :meth:`authenticate`.
+        This constructor is for tests and custom transports.
 
-        :param transport: Transport used to issue requests.
+        :param transport: Transport used to send requests.
         :type transport: pyschlage.aio.Transport
         :param user_id: The unique id of the authenticated user.
         :type user_id: str
-        :param backend: How to reach a lock to change it. Defaults to the
-            cloud service.
+        :param backend: How to connect to a lock to change it. The default
+            is the cloud service.
         :type backend: pyschlage.aio.LockBackend or None
         """
         self._transport = transport
@@ -86,8 +87,8 @@ class Schlage:
         :type username: str
         :param password: The password for the account.
         :type password: str
-        :param session: An existing aiohttp session to issue requests on. If
-            omitted, one is created and closed by :meth:`close`.
+        :param session: An aiohttp session to send requests with. If you do
+            not give one, a new session is made, and :meth:`close` closes it.
         :type session: aiohttp.ClientSession or None
         :param timeout: The timeout for each request. ``None`` uses the
             session's own.
@@ -100,8 +101,9 @@ class Schlage:
         if session is None:
             owned_session = session = aiohttp.ClientSession()
         try:
-            # Building the Cognito client loads botocore's service data from
-            # disk, which must not block the event loop.
+            # The Cognito client reads botocore service data from disk when
+            # it is made. Do this in a thread so it does not block the event
+            # loop.
             auth = await asyncio.to_thread(Auth, username, password)
             transport = AiohttpTransport(auth, session, timeout=timeout)
             user_id = await cls._fetch_user_id(transport)
@@ -113,9 +115,9 @@ class Schlage:
 
     @classmethod
     async def from_transport(cls, transport: Transport) -> Schlage:
-        """Returns an API object using an already-configured transport.
+        """Returns an API object that uses a transport that is already set up.
 
-        :param transport: Transport used to issue requests.
+        :param transport: Transport used to send requests.
         :type transport: pyschlage.aio.Transport
         :rtype: pyschlage.aio.Schlage
         """
@@ -132,7 +134,7 @@ class Schlage:
         return self._user_id
 
     async def close(self) -> None:
-        """Closes the underlying session, if this object created one."""
+        """Closes the aiohttp session, if this object made it."""
         if self._owned_session is not None:
             await self._owned_session.close()
             self._owned_session = None
@@ -158,9 +160,9 @@ class Schlage:
     async def get_lock(self, lock: Lock | str) -> Lock:
         """Fetches the current state of a single lock.
 
-        Pass the previous snapshot rather than a device id to keep track of who
-        last changed the lock. The service omits that on some polls, and only a
-        snapshot has the earlier value to carry over.
+        To keep the record of who last changed the lock, give the previous
+        snapshot, not a device id. On some reads, the service does not send
+        this record. Only a snapshot has the previous value to keep.
 
         :param lock: The lock, or its device id.
         :type lock: pyschlage.aio.Lock or str
@@ -184,17 +186,17 @@ class Schlage:
         return [User.from_json(user_json) for user_json in resp]
 
     async def mint_cat(self, lock: Lock | str, value: str) -> str:
-        """Mints a fresh Cloud Access Token for a Bluetooth LE session.
+        """Gets a new Cloud Access Token for a Bluetooth LE session.
 
-        A lock may ask for one while a session is being opened. Bind the lock
-        to this and pass the result to :func:`pyschlage.ble.connect`, which
-        supplies the value::
+        A lock can ask for a new token when a session opens. Bind the lock to
+        this method and give the result to :func:`pyschlage.ble.connect`.
+        That function then gives the value::
 
             mint_cat=functools.partial(schlage.mint_cat, lock)
 
         :param lock: The lock, or its device id.
         :type lock: pyschlage.aio.Lock or str
-        :param value: What the lock asked about, as hex.
+        :param value: The value that the lock sent, as hex.
         :type value: str
         :return: The token, as hex. This is a secret.
         :rtype: str
@@ -255,8 +257,8 @@ class Schlage:
 
         :param lock: The lock to modify.
         :type lock: pyschlage.aio.Lock
-        :param auto_lock_time: Number of seconds of inactivity before the lock
-            automatically locks itself. Must be one of
+        :param auto_lock_time: Number of seconds without activity before the
+            lock locks itself. Must be one of
             :meth:`pyschlage.aio.Lock.auto_lock_times`.
         :type auto_lock_time: int
         :rtype: pyschlage.aio.Lock
@@ -354,8 +356,8 @@ class Schlage:
         resp = await self._transport.send(
             request.send_command(lock.device_id, ADD_ACCESS_CODE, code.to_json())
         )
-        # The service echoes back only the new id, so the returned AccessCode
-        # is assembled from what we sent.
+        # The service sends back only the new id. Thus, we make the returned
+        # AccessCode from the data that we sent.
         added = AccessCode(
             access_code_id=resp["accesscodeId"],
             device_id=lock.device_id,
@@ -371,9 +373,9 @@ class Schlage:
         )
 
     async def update_access_code(self, code: AccessCode) -> AccessCode:
-        """Commits changes to an existing access code.
+        """Saves changes to an existing access code.
 
-        Build the modified code with :func:`dataclasses.replace`.
+        Use :func:`dataclasses.replace` to make the changed code.
 
         :param code: The access code to update.
         :type code: pyschlage.aio.AccessCode
@@ -407,8 +409,9 @@ class Schlage:
                     request.delete_notification(code._notification.notification_id)
                 )
             except UnknownError as ex:
-                # Already gone, which is the outcome wanted. Raising here would
-                # report a failure for a code that has been deleted.
+                # The notification was already deleted, which is the result
+                # that we want. If we raise here, we report a failure for a
+                # code that we deleted.
                 if ex.status_code != HTTPStatus.NOT_FOUND:
                     raise
 
@@ -419,8 +422,8 @@ class Schlage:
     ) -> dict[str, Notification]:
         """Returns on-unlock notifications for this user, keyed by access code id.
 
-        Access codes and the notifications that fire when they are used are
-        separate resources, associated only by the notification's id.
+        An access code and the notification sent when it is used are
+        separate resources. Only the id of the notification connects them.
         """
         resp = await self._transport.send(request.get_notifications(device_id))
         prefix = id_for_access_code(self._user_id, "")
@@ -438,8 +441,8 @@ class Schlage:
     async def _save_access_code_notification(self, code: AccessCode) -> Notification:
         """Creates or updates the notification for an access code.
 
-        Returns the notification as the service saved it, which the code has to
-        carry so that a later update or delete can find it.
+        Returns the notification as the service saved it. The code must keep
+        this notification, so that a later update or delete can find it.
         """
         existing = code._notification
         notification = Notification(
@@ -460,7 +463,7 @@ class Schlage:
                 )
                 return _saved(notification, resp)
             except UnknownError as ex:
-                # The service no longer has it, so create it again instead.
+                # The service does not have it now, so make it again.
                 if ex.status_code != HTTPStatus.NOT_FOUND:
                     raise
         return _saved(notification, await self._create_notification(notification))
@@ -472,7 +475,7 @@ class Schlage:
         try:
             return await self._transport.send(create)
         except UnknownError as ex:
-            # A stale copy already holds this id. Replace it.
+            # An old copy already has this id. Replace it.
             if ex.status_code != HTTPStatus.CONFLICT:
                 raise
             await self._transport.send(
@@ -482,11 +485,11 @@ class Schlage:
 
 
 def _saved(sent: Notification, resp: Any) -> Notification:
-    """Returns the notification the service saved, as its reply describes it.
+    """Returns the notification that the service saved, from its reply.
 
-    The reply carries the creation time that tells a later save to update
-    rather than create. A reply that is not a notification leaves what was
-    sent.
+    The reply has the creation time. A later save uses this time to update
+    the notification and not make a new one. If the reply is not a
+    notification, this function returns the notification that was sent.
     """
     if isinstance(resp, dict):
         return Notification.from_json(resp)
@@ -512,8 +515,8 @@ async def connect(
     :type username: str
     :param password: The password for the account.
     :type password: str
-    :param session: An existing aiohttp session to issue requests on. If
-        omitted, one is created and closed on exit.
+    :param session: An aiohttp session to send requests with. If you do not
+        give one, a new session is made and closed on exit.
     :type session: aiohttp.ClientSession or None
     :param timeout: The timeout for each request. ``None`` uses the session's
         own.

@@ -274,7 +274,7 @@ def test_check_token_dst_fallback(monkeypatch):
         time.tzset()
     try:
         if hasattr(time, "tzset"):
-            # Confirm naive local comparison reproduces the upstream pycognito bug.
+            # Confirm that a naive local comparison causes the pycognito bug.
             assert datetime.datetime.fromtimestamp(
                 t_now
             ) > datetime.datetime.fromtimestamp(t_exp)
@@ -395,7 +395,8 @@ _TOKEN_IDS = itertools.count()
 def make_token(expires_in: datetime.timedelta) -> str:
     """Builds a JWT-shaped token with the given expiry.
 
-    Each is distinct, as Cognito's are, even when minted in the same second.
+    Each token is different, as Cognito tokens are, also when two are made in
+    the same second.
     """
     exp = int((datetime.datetime.now(datetime.UTC) + expires_in).timestamp())
     claims = {"exp": exp, "jti": next(_TOKEN_IDS)}
@@ -448,8 +449,8 @@ def cognito() -> FakeCognito:
 
 @pytest.fixture
 def async_auth(cognito: FakeCognito) -> _auth.Auth:
-    # Only the Cognito client is faked. The SRP auth wrapper is the real one, so
-    # that its renewal lock is the one the async path has to share.
+    # Only the Cognito client is fake. The SRP auth wrapper is real, so the
+    # async code must use its real renewal lock.
     with mock.patch("pyschlage.auth._Cognito", return_value=cognito):
         return _auth.Auth("__username__", "__password__")
 
@@ -462,7 +463,7 @@ class TestTokenExpiry:
         )
 
     def test_handles_base64_padding(self) -> None:
-        # Payload lengths vary, so the decoder has to re-pad.
+        # Payload lengths are different, so the decoder must add padding again.
         for seconds in range(5):
             token = make_token(datetime.timedelta(seconds=seconds))
             assert _auth._token_expires_at(token).tzinfo is datetime.UTC
@@ -494,8 +495,7 @@ class TestAsyncAccessToken:
     async def test_renews_within_expiry_skew(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
-        # Still technically valid, but close enough that it could lapse in
-        # flight.
+        # Still valid, but it could expire before the request arrives.
         cognito.access_token = make_token(datetime.timedelta(seconds=30))
         await async_auth.async_access_token()
         assert cognito.renew_calls == 1
@@ -528,7 +528,7 @@ class TestAsyncAccessToken:
     async def test_raises_other_renewal_errors(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
-        # Signing in again would only add to throttling or a service fault.
+        # A new sign-in would make throttling or a service fault worse.
         cognito.access_token = make_token(datetime.timedelta(seconds=-1))
         cognito.renew_error = client_error("TooManyRequestsException")
         with pytest.raises(UnknownError):
@@ -548,8 +548,8 @@ class TestAsyncAccessToken:
     async def test_invalidating_a_stale_token_keeps_the_current_one(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
-        # A token another task already replaced is rejected late. The token
-        # that replaced it is still good.
+        # A different task already replaced a token. Then the old token is
+        # rejected. The new token is still valid.
         stale = await async_auth.async_access_token()
         cognito.renew_access_token()
         current = cognito.access_token
@@ -560,9 +560,9 @@ class TestAsyncAccessToken:
     async def test_late_rejection_keeps_the_current_token_rejected(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
-        # Task A's token_2 is rejected; then task B's in-flight request, sent
-        # with the token_1 that token_2 replaced, is rejected late. token_2
-        # must stay rejected, or task A's retry would reuse it.
+        # The service rejects token_2 from task A. Then it rejects the request
+        # from task B, which used token_1 (the token before token_2). token_2
+        # must stay rejected, or the retry of task A would use it again.
         token_1 = await async_auth.async_access_token()
         cognito.renew_access_token()
         token_2 = cognito.access_token
@@ -575,9 +575,9 @@ class TestAsyncAccessToken:
     async def test_waits_for_a_renewal_on_the_sync_path(
         self, async_auth: _auth.Auth, cognito: FakeCognito
     ) -> None:
-        # A thread on the synchronous path holds the renewal lock and renews.
-        # The async path must wait for it and then use that token, rather than
-        # renewing the same tokens a second time alongside it.
+        # A synchronous thread holds the renewal lock and renews. The async
+        # code must wait for it and then use that token. It must not renew the
+        # same tokens a second time.
         cognito.access_token = make_token(datetime.timedelta(seconds=-1))
         async_auth.auth._lock.acquire()
         try:
@@ -595,12 +595,12 @@ class TestAsyncAccessToken:
 def test_async_access_token_across_event_loops(
     async_auth: _auth.Auth, cognito: FakeCognito
 ) -> None:
-    # Contention binds an asyncio.Lock to its loop. An Auth that outlives one
-    # asyncio.run() has to keep working in the next.
+    # When a task waits on an asyncio.Lock, the lock binds to its loop. An
+    # Auth used after one asyncio.run() must also work in the next one.
     async def contend() -> None:
         cognito.access_token = None
-        # Holding the renewal lock keeps the first task inside the asyncio lock
-        # long enough for the second to wait on it.
+        # Hold the renewal lock. Then the first task stays in the asyncio lock
+        # long enough for the second task to wait on it.
         async_auth.auth._lock.acquire()
         try:
             tasks = [

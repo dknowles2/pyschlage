@@ -49,7 +49,7 @@ def ble_lock_snapshot(ble_lock_json: dict[str, Any]) -> Lock:
 
 class TestSettings:
     def test_every_setting_has_a_cloud_attribute(self) -> None:
-        # A Setting with no mapping would raise a KeyError at the worst moment.
+        # A Setting with no mapping would raise a KeyError during a write.
         assert set(_CLOUD_ATTRIBUTES) == set(Setting)
 
 
@@ -89,7 +89,7 @@ class TestCloudBackend:
     ) -> None:
         transport.returns({"result": {"state": 0}})
         lock = await backend.set_locked(ble_lock_snapshot, False)
-        # What the lock reported in its reply, not what was asked for.
+        # The state that the lock reported in its reply, not the requested state.
         assert lock.is_locked is False
         assert lock.is_jammed is False
         assert transport.request == request.change_lock_state(
@@ -141,7 +141,7 @@ class TestClientDispatch:
     ) -> None:
         await schlage.set_locked(wifi_lock_snapshot, True)
         assert fake_backend.calls == [("set_locked", "__wifi_uuid__", True)]
-        # The backend owns the request, so the client issued none itself.
+        # The backend sends the request, so the client sent no request.
         assert transport.requests == []
 
     async def test_set_beeper(
@@ -163,8 +163,8 @@ class TestClientDispatch:
     async def test_set_auto_lock_time(
         self, schlage: Schlage, fake_backend: FakeBackend, wifi_lock_snapshot: Lock
     ) -> None:
-        # 600 seconds is an Encode delay. 300 would not be: that is an Encode
-        # Plus delay, and an Encode refuses it.
+        # 600 seconds is an Encode delay. 300 seconds is an Encode Plus delay,
+        # and an Encode does not accept it.
         await schlage.set_auto_lock_time(wifi_lock_snapshot, 600)
         assert fake_backend.calls == [
             ("set_setting", "__wifi_uuid__", Setting.AUTO_LOCK_TIME, 600)
@@ -173,8 +173,8 @@ class TestClientDispatch:
     async def test_auto_lock_time_is_validated_before_dispatch(
         self, schlage: Schlage, fake_backend: FakeBackend, wifi_lock_snapshot: Lock
     ) -> None:
-        # The allowed values are the service's, not a backend's, so the client
-        # checks them before handing the write off.
+        # The service sets the allowed values, not the backend. Thus, the
+        # client checks them before it gives the write to the backend.
         with pytest.raises(ValueError):
             await schlage.set_auto_lock_time(wifi_lock_snapshot, 17)
         assert fake_backend.calls == []

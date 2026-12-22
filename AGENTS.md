@@ -4,10 +4,11 @@ Guidance for AI coding agents working in this repository.
 
 ## What this is
 
-`pyschlage` is a Python 3 library that talks to the Schlage WiFi cloud
-service (Encode/Encode Plus/Sense/Arrive locks). It has no official
-relationship with Schlage or Allegion. There is no application to run —
-the deliverable is the `pyschlage` package published to PyPI.
+`pyschlage` is a Python 3 library for the Schlage WiFi cloud service
+(Encode, Encode Plus, Sense and Arrive locks). It also has an experimental
+Bluetooth LE client (`pyschlage.ble`). It has no official relationship with
+Schlage or Allegion. There is no application to run. The product is the
+`pyschlage` package on PyPI.
 
 ## Setup
 
@@ -16,12 +17,12 @@ uv sync --group dev
 uv run pre-commit install
 ```
 
-(`scripts/setup` does the same thing and is what the devcontainer runs.)
+(`scripts/setup` does the same thing. The devcontainer runs it.)
 
 ## Commands
 
-Run these before considering any change done — CI runs all of them on
-Python 3.11 and 3.12:
+Run all of these before you say that a change is done. CI runs all of them
+on Python 3.11 and 3.12:
 
 ```sh
 uv run coverage run -m pytest   # tests
@@ -31,12 +32,12 @@ uv run ruff format --check .    # formatting (use `ruff format .` to fix)
 uv run mypy .                   # type checking
 ```
 
-For quick iteration, `uv run pytest -q` is fine; run the `coverage`
-variant before finishing, since `[tool.coverage.report] fail_under = 100`
-in `pyproject.toml` means **any uncovered line fails CI**. New code
-needs tests, not `# pragma: no cover`, unless the branch is genuinely
-unreachable (a handful of existing lines use the pragma for exactly
-that reason — don't reach for it as a shortcut).
+While you work, `uv run pytest -q` is sufficient. Before you finish, run
+the `coverage` commands. `pyproject.toml` sets
+`[tool.coverage.report] fail_under = 100`, so **CI fails if one line is not
+covered**. New code needs tests. Do not use `# pragma: no cover` unless the
+code really cannot run. Some existing lines use the pragma for this reason
+only. Do not use it to skip tests.
 
 To build the Sphinx docs locally:
 
@@ -47,50 +48,55 @@ cd docs && python -m sphinx -b html . /tmp/out -W
 
 ## Conventions
 
-- **Dataclasses, not plain classes**, for anything that models API data
-  (`Lock`, `AccessCode`, `User`, `LockLog`, ...). Public fields get a
-  docstring on the line right after the field, e.g.:
+- **Use dataclasses, not plain classes**, for all models of API data
+  (`Lock`, `AccessCode`, `User`, `LockLog`, ...). Put a docstring for each
+  public field on the line after the field, for example:
 
   ```python
   battery_level: int | None = None
   """The remaining battery level of the lock."""
   ```
 
-  Match this for any new field — the generated API docs
-  (`docs/api.rst`) render these via `:undoc-members:`, so an
-  undocumented field just silently shows up with no description.
+  Do this for each new field. The generated API docs (`docs/api.rst`)
+  show fields with `:undoc-members:`. A field without a docstring shows
+  with no description, and there is no warning.
 
-- **Docstring style is Sphinx/reST**, not Google or NumPy style: use
-  `:param:`, `:type:`, `:raise:`, `:rtype:`. Methods that exist only to
-  support the public API (`from_json`, `to_json`, `request_path`) are
-  marked `:meta private:` so they don't clutter the generated reference
-  — do the same for any new internal helper that needs a docstring but
-  isn't part of the public surface.
+- **Use the Sphinx/reST docstring style**, not Google or NumPy style. Use
+  `:param:`, `:type:`, `:raise:` and `:rtype:`. Methods that only support
+  the public API (`from_json`, `to_json`, `request_path`) have
+  `:meta private:`, so they do not show in the generated reference. Do the
+  same for each new internal helper that has a docstring but is not part of
+  the public API.
 
-- **New public types need an entry in `docs/api.rst`.** It's easy to
-  add a new dataclass that's reachable from the public API (e.g. as a
-  field on `Lock` or `AccessCode`) and forget it has no
-  `.. autoclass::` entry, so it never shows up in the rendered docs.
-  Check `docs/api.rst` whenever you add or rename a type that a public
-  method or attribute returns.
+- **Write prose in plain English.** This applies to docs, docstrings and
+  comments. Use short sentences, one idea in each sentence, and the active
+  voice. Prefer common words to jargon. For technical text such as comments
+  and docstrings, follow ASD-STE100 (Simplified Technical English) where
+  possible.
 
-- **`from __future__ import annotations`** at the top of modules that
+- **Each new public type needs an entry in `docs/api.rst`.** You can add
+  a dataclass that the public API uses (for example, as a field on `Lock`
+  or `AccessCode`) and forget to add an `.. autoclass::` entry. Then it
+  does not show in the docs. When you add or rename a type that a public
+  method or attribute returns, check `docs/api.rst`.
+
+- **Put `from __future__ import annotations`** at the top of modules that
   use `X | Y` unions or forward references, for Python 3.11
-  compatibility where relevant.
+  compatibility.
 
-- Methods that hit the network raise `pyschlage.exceptions.NotAuthorizedError`
-  or `pyschlage.exceptions.UnknownError`; document both in `:raise:` if
-  the method can trigger them (see `pyschlage/lock.py` for examples).
-  `NotAuthenticatedError` is also raised for calls made on an object
-  that isn't authenticated yet; whether it's documented is inconsistent
-  today (`AccessCode.save()`/`delete()` list it, most of `Lock`'s
-  methods don't) — match whatever the file you're editing already does
-  nearby rather than picking a third convention.
+- Methods that send network requests raise `pyschlage.exceptions.NotAuthorizedError`
+  or `pyschlage.exceptions.UnknownError`. If a method can raise them,
+  document both in `:raise:` (see `pyschlage/lock.py` for examples).
+  A call on an object that is not authenticated yet raises
+  `NotAuthenticatedError`. The docs for it are not consistent now:
+  `AccessCode.save()` and `delete()` list it, but most `Lock` methods do
+  not. Do the same as the nearby code in the file that you edit. Do not
+  start a third convention.
 
-- Import order and formatting are enforced by `ruff format` +
-  `ruff check --fix` (isort-style import sorting is on via
-  `tool.ruff.lint.extend-select = ["I"]`). Don't hand-format imports —
-  just run the tools.
+- `ruff format` and `ruff check --fix` enforce import order and
+  formatting. Import sorting (like isort) is on through
+  `tool.ruff.lint.extend-select = ["I"]`. Do not format imports by hand.
+  Run the tools.
 
 ## Commit / PR conventions
 
@@ -100,6 +106,6 @@ cd docs && python -m sphinx -b html . /tmp/out -W
 - PRs are labeled for release-drafter (`.github/release-drafter.yml`),
   which sorts the changelog by label. Common labels: `bug`,
   `enhancement`, `breaking`, `documentation`, `cleanup`, `dependencies`.
-  Apply the label that matches the change when opening a PR.
-- Keep PRs well-scoped — one logical change per PR rather than bundling
-  unrelated fixes together, even when doing a broader audit or sweep.
+  When you open a PR, add the label that matches the change.
+- Keep each PR to one logical change. Do not put unrelated fixes in one
+  PR, also during a larger audit or sweep.

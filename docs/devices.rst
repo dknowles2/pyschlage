@@ -1,17 +1,17 @@
 Supported devices
 =================
 
-Schlage's cloud service speaks the same API for every lock on an account,
-so :meth:`Schlage.locks() <pyschlage.Schlage.locks>` returns a
-:class:`~pyschlage.lock.Lock` for any model the service knows about. What
-differs between models is which attributes the lock reports and which
-settings it accepts.
+The Schlage cloud service uses the same API for all locks on an account.
+Thus, :meth:`Schlage.locks() <pyschlage.Schlage.locks>` returns a
+:class:`~pyschlage.lock.Lock` for each model that the service knows. The
+models are different in the attributes that they report and the settings
+that they accept.
 
 
 Lock models
 -----------
 
-``Lock.device_type`` carries the service's ``devicetypeId``. Its prefix
+``Lock.device_type`` holds the ``devicetypeId`` from the service. Its prefix
 identifies the product:
 
 .. list-table::
@@ -67,37 +67,37 @@ identifies the product:
      - ``br400``
      - ``BRIDGE``
 
-The Wi-Fi Adapter is a separate device that gives a Sense cloud
-connectivity. :meth:`Schlage.locks() <pyschlage.Schlage.locks>` asks the
-service for locks only, so an adapter is never returned as a
-:class:`~pyschlage.lock.Lock` even though ``DeviceType.BRIDGE`` exists.
+The Wi-Fi Adapter is a separate device that connects a Sense to the cloud.
+:meth:`Schlage.locks() <pyschlage.Schlage.locks>` asks the service only for
+locks. Thus, it never returns an adapter as a
+:class:`~pyschlage.lock.Lock`, although ``DeviceType.BRIDGE`` exists.
 
-After the prefix comes a transport suffix and, on later hardware, a
+After the prefix there is a transport suffix. Newer hardware also has a
 generation number:
 
 ``be489``
     The family, with no transport in the identifier.
 ``be489ble``, ``be489wifi``
-    First generation, currently reachable over Bluetooth or over Wi-Fi.
+    First generation, now connected over Bluetooth or over Wi-Fi.
 ``be489wb2``, ``be489ble2``, ``be489wifi2``
-    Second generation, same three forms.
+    Second generation, in the same three forms.
 ``be489wb3``, ``be489ble3``, ``be489wifi3``
     Third generation.
 
-Encode has three generations, Encode Plus and Encode Lever two, and the
-rest one. Sense has no suffixes at all: it is always ``be479``.
+Encode has three generations. Encode Plus and Encode Lever have two. The
+other models have one. Sense has no suffixes. It is always ``be479``.
 
-A lock whose suffix is ``ble`` has been switched to Bluetooth and is not
-talking to the cloud. Its device document still exists, so reads return
-whatever it last reported, which may be very stale.
+A lock with the suffix ``ble`` was changed to Bluetooth and does not connect
+to the cloud. Its device document still exists, so reads return the last
+values that it reported. These values can be very old.
 
 
 Feature support
 ---------------
 
-``pyschlage`` does not filter by model. Where the table says a setting is
-unsupported, the call will still be sent and the lock will reject or
-ignore it.
+``pyschlage`` does not filter by model. If the table says that a model does
+not support a setting, the library still sends the call. The lock then
+rejects or ignores it.
 
 .. list-table::
    :header-rows: 1
@@ -159,44 +159,43 @@ ignore it.
      - no [5]_
      - yes
 
-.. [1] Encode, Encode Plus and Encode Lever, which behave almost
-   identically.
-.. [2] A Sense is not a Wi-Fi lock, so
+.. [1] Encode, Encode Plus and Encode Lever. They operate almost the same.
+.. [2] A Sense is not a Wi-Fi lock. Thus,
    :meth:`~pyschlage.lock.Lock.lock` sends a ``changelockstate`` command
-   through the Wi-Fi Adapter rather than writing ``lockState`` directly.
-.. [3] The log endpoint is the same for every model, but Sense and Selene
-   locks may return fewer entries than a large ``limit`` asks for.
-.. [4] Every model accepts a different set of delays. See
+   through the Wi-Fi Adapter. It does not write ``lockState`` directly.
+.. [3] The log endpoint is the same for all models. But Sense and Selene
+   locks can return fewer entries than a large ``limit`` asks for.
+.. [4] Each model accepts a different set of delays. See
    `Auto-lock delays`_.
-.. [5] Selene locks have a simple on/off alarm rather than the modes and
-   sensitivity levels the other models expose, so ``alarm_mode`` does not
-   mean the same thing there.
+.. [5] Selene locks have only an on/off alarm. They do not have the modes and
+   sensitivity levels of the other models. Thus, ``alarm_mode`` has a
+   different meaning on Selene locks.
 
-Attributes a lock does not report are simply ``None``; nothing raises.
-``door_state`` is the clearest example — it is only meaningful on a lock
-fitted with a door position sensor, and reads ``DoorState.UNKNOWN``
-otherwise.
+If a lock does not report an attribute, the attribute is ``None``. No error
+occurs. ``door_state`` is an example. It has a meaning only on a lock with a
+door position sensor. On other locks, it is ``DoorState.UNKNOWN``.
 
 
-Capabilities negotiated per lock
---------------------------------
+Capabilities of each lock
+-------------------------
 
-Four capabilities are not fixed by model: the lock advertises them in a
-``supportedFeatures`` attribute, exposed on
+The model does not set these four capabilities. The lock reports them in the
+``supportedFeatures`` attribute.
 :attr:`Lock.supported_features <pyschlage.lock.Lock.supported_features>`
-as a :class:`~pyschlage.lock.SupportedFeatures` instance.
+gives them as a :class:`~pyschlage.lock.SupportedFeatures` instance.
 
 ``variable_length_access_codes`` (``vlac``)
-    Variable-length access codes. Without it, every code on the lock must
-    be exactly ``access_code_length`` digits, fixed when the lock was set
-    up. With it, each code may be 4 to 8 digits. Sense Pro always has it.
+    Variable-length access codes. Without this capability, each code on the
+    lock must have exactly ``access_code_length`` digits. This length is set
+    when the lock is set up. With this capability, each code can have 4 to 8
+    digits. Sense Pro always has it.
 ``scheduled_locking`` (``scheduledLocking``)
     Locking on a schedule. Encode Plus also needs firmware 4 or later.
     ``pyschlage`` does not implement scheduled locking.
 ``activity_alarm`` (``activityAlarm``)
-    The activity alarm. A lock connected over Bluetooth instead needs
-    firmware 11 or later on a first-generation Encode, or 3 or later on a
-    second-generation Encode or Encode Lever.
+    The activity alarm. A lock connected over Bluetooth uses a different
+    rule. It needs firmware 11 or later on a first-generation Encode, or 3 or
+    later on a second-generation Encode or Encode Lever.
 ``wifi_update_command`` (``wifiUpdateCommand``)
     Whether the lock accepts the Wi-Fi firmware update command.
 
@@ -204,11 +203,11 @@ as a :class:`~pyschlage.lock.SupportedFeatures` instance.
 Auto-lock delays
 ----------------
 
-:meth:`~pyschlage.lock.Lock.auto_lock_times` returns the delays a lock
-supports, and :meth:`~pyschlage.lock.Lock.set_auto_lock_time` rejects any
-other. The list depends on the lock's model (falling back to
-:data:`~pyschlage.lock.AUTO_LOCK_TIMES`, the union of every model's list,
-for unrecognized device types):
+:meth:`~pyschlage.lock.Lock.auto_lock_times` returns the delays that a
+lock supports. :meth:`~pyschlage.lock.Lock.set_auto_lock_time` rejects all
+other delays. The list depends on the model of the lock. For an unknown
+device type, the list is :data:`~pyschlage.lock.AUTO_LOCK_TIMES`, which has
+the delays of all models:
 
 ======================  =================================================
 Model                   Delays (seconds)
@@ -220,22 +219,21 @@ Sense                   0, 15, 30, 60, 120, 240
 Sense Pro               0, 30, 60, 120, 300, 600, 900, 1800
 ======================  =================================================
 
-``0`` disables auto-locking. Only Encode Lever accepts 5 seconds, and only
-Sense Pro accepts 900 or 1800.
+``0`` disables auto-lock. Only Encode Lever accepts 5 seconds. Only Sense
+Pro accepts 900 or 1800.
 
 
 Not implemented
 ---------------
 
-The service supports several things ``pyschlage`` has no API for:
+The service supports some functions that ``pyschlage`` does not have:
 
-- **Credentials** (key fobs and NFC), exposed at
-  ``devices/{id}/storage/fob/``.
-- **Scheduled locking**, carried in the ``scheduleParams`` attribute.
-- **Linked locks**, the Selene feature that pairs two locks on one door.
+- **Credentials** (key fobs and NFC), at ``devices/{id}/storage/fob/``.
+- **Scheduled locking**, in the ``scheduleParams`` attribute.
+- **Linked locks**, the Selene function that pairs two locks on one door.
 - **Firmware updates**.
 - **Commissioning** a new lock, which needs Bluetooth.
 
-Bluetooth is not implemented at all. ``pyschlage`` only talks to the cloud
-service, so a lock that has been switched to Bluetooth is effectively
-read-only and out of date.
+The synchronous API does not support Bluetooth. It uses only the cloud
+service. Thus, for a lock that was changed to Bluetooth, the synchronous API
+can only read old values. For Bluetooth, see :mod:`pyschlage.ble`.

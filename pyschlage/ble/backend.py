@@ -1,10 +1,11 @@
-"""Reaching a lock over Bluetooth LE.
+"""Connection to a lock over Bluetooth LE.
 
-:class:`GattChannel` carries uWeave records over the lock's two
-characteristics, framing them on the way out and reassembling them on the way
-in. :class:`BleBackend` is a :class:`pyschlage.aio.LockBackend` on top of an
-open :class:`pyschlage.ble.session.Session`, so a caller that holds one can
-operate a lock without the cloud service in the path.
+:class:`GattChannel` sends and receives uWeave records through the two
+characteristics of the lock. It splits outgoing records into packets and
+assembles incoming packets into records. :class:`BleBackend` is a
+:class:`pyschlage.aio.LockBackend` that uses an open
+:class:`pyschlage.ble.session.Session`. With it, you can operate a lock
+without the cloud service.
 """
 
 from __future__ import annotations
@@ -38,20 +39,20 @@ UWEAVE_SERVICE = "883f45ec-14cb-46aa-9864-9a4e782b33d0"
 """The uWeave GATT service."""
 
 RX_DATA = "26002998-e001-4812-8c08-5cd2afda0830"
-"""Characteristic the lock sends records on, as indications."""
+"""Characteristic that the lock uses to send records, as indications."""
 
 TX_DATA = "ff530c78-cd50-4bb9-bbd4-0712f32b3796"
-"""Characteristic the app writes records to."""
+"""Characteristic that the app writes records to."""
 
 _READ_TIMEOUT = 30.0
 
-# How often a wait for a record checks that the lock is still there. Polling
-# works for a client the caller connected, which is too late to give a
-# disconnection callback.
+# How often to check that the lock is still connected while we wait for a
+# record. We poll because the caller can connect the client. In that case we
+# cannot give a disconnect callback when the client is made.
 _LINK_CHECK_INTERVAL = 0.25
 
-# Which attribute of the lock config trait each setting is written to, and the
-# type the matching field on a snapshot holds.
+# For each setting: the attribute of the lock config trait that it is written
+# to, and the type of the related field on a snapshot.
 _BLE_ATTRIBUTES = {
     Setting.BEEPER_ENABLED: (uweave.BEEPER_ENABLED[1], bool),
     Setting.LOCK_AND_LEAVE_ENABLED: (uweave.LOCK_AND_LEAVE_ENABLED[1], bool),
@@ -59,9 +60,9 @@ _BLE_ATTRIBUTES = {
 }
 
 
-# Report keys that map onto a snapshot's enum fields. Confirmed against a
-# BE489WB, which reported battery state 0, alarm 0 and operating mode 1, and
-# no door state at all, having no sensor.
+# Report keys that map to enum fields of a snapshot. Tested on a BE489WB. It
+# sent battery state 0, alarm 0 and operating mode 1. It has no door sensor,
+# so it sent no door state.
 _REPORT_ENUMS: tuple[tuple[int, str, type[IntEnum]], ...] = (
     (uweave.REPORT_BATTERY_STATE, "battery_low_state", BatteryState),
     (uweave.REPORT_ALARM_SELECTION, "alarm_mode", AlarmMode),
@@ -73,18 +74,18 @@ _REPORT_ENUMS: tuple[tuple[int, str, type[IntEnum]], ...] = (
 def merge_lock_state(lock: Lock, report: Any) -> Lock:
     """Merges a lock-state report into a snapshot.
 
-    A report carries only what the lock knows about itself, so the rest of the
-    snapshot -- its name, its users, everything the cloud service holds -- is
-    carried over unchanged.
+    A report holds only data that the lock knows about itself. The other
+    fields of the snapshot do not change. These include the name, the users,
+    and all other data from the cloud service.
 
-    A report may omit any key -- each of the app's own getters falls back to a
-    null when its key is absent, and a lock with no door sensor sends no door
-    state at all -- so every key is checked rather than assumed. Keys with no
-    field on a :class:`pyschlage.aio.Lock` are dropped, several of which a
-    real lock sends and nothing has identified.
+    A report can leave out any key. The app returns null for each missing key,
+    and a lock with no door sensor sends no door state. Thus, this function
+    checks each key. It ignores keys that have no field on
+    :class:`pyschlage.aio.Lock`. Real locks send some of these keys, and we do
+    not know what they mean.
 
-    The lock state is read as a value, not as the ordinal the write side sends.
-    The two agree for every state that is ever written.
+    This function reads the lock state as a value, not as the ordinal that a
+    write sends. The two are the same for each state that is written.
 
     :param lock: The snapshot to merge into.
     :type lock: pyschlage.aio.Lock
@@ -110,8 +111,8 @@ def merge_lock_state(lock: Lock, report: Any) -> Lock:
 class GattChannel:
     """A :class:`pyschlage.ble.session.RecordChannel` over a lock's GATT.
 
-    Create one around a connected :class:`bleak.BleakClient`, call
-    :meth:`start` to subscribe, and :meth:`stop` when finished.
+    Make one with a connected :class:`bleak.BleakClient`. Call :meth:`start`
+    to subscribe. Call :meth:`stop` when you are done.
     """
 
     def __init__(self, client: BleakClient, *, timeout: float = _READ_TIMEOUT) -> None:
@@ -119,7 +120,7 @@ class GattChannel:
 
         :param client: A connected bleak client for the lock.
         :type client: bleak.BleakClient
-        :param timeout: Seconds to wait for a record before giving up.
+        :param timeout: Seconds to wait for a record before an error.
         :type timeout: float
         """
         self._client = client
@@ -129,10 +130,10 @@ class GattChannel:
         self._records: asyncio.Queue[bytes | Exception] = asyncio.Queue()
 
     async def start(self) -> None:
-        """Subscribes to the records the lock sends.
+        """Subscribes to the records that the lock sends.
 
-        The characteristic only supports indications, and bleak subscribes with
-        whichever of notifications and indications it advertises.
+        The characteristic supports only indications. bleak subscribes with
+        notifications or indications, as the characteristic advertises.
 
         :raise pyschlage.exceptions.BleSessionError: When subscribing fails.
         """
@@ -148,8 +149,8 @@ class GattChannel:
     def _on_packet(
         self, _characteristic: BleakGATTCharacteristic, data: bytearray
     ) -> None:
-        # Raising here would only be swallowed by bleak, so hand the problem to
-        # whoever is waiting on a record instead.
+        # bleak ignores errors raised here. Thus, put the error in the queue,
+        # so the caller that waits for a record gets it.
         try:
             record = self._reassembler.feed(bytes(data))
         except ValueError as ex:
@@ -159,7 +160,7 @@ class GattChannel:
             self._records.put_nowait(record)
 
     async def write_connection_request(self, body: bytes) -> None:
-        """Writes an app-initiated connection request, unfragmented.
+        """Writes an app-initiated connection request as one packet.
 
         :param body: The request body.
         :type body: bytes
@@ -168,7 +169,7 @@ class GattChannel:
         await self._write(self._packetizer.connection_request(body))
 
     async def write(self, record: bytes) -> None:
-        """Writes a record, split across as many packets as it needs.
+        """Writes a record, split into the necessary number of packets.
 
         :param record: The record to write.
         :type record: bytes
@@ -178,21 +179,21 @@ class GattChannel:
             await self._write(packet)
 
     async def _write(self, packet: bytes) -> None:
-        # An acknowledged write, as the app uses. Records above 1024 bytes are
-        # additionally blocked by the app, which only matters for firmware
-        # images and is not done here.
+        # Use an acknowledged write, as the app does. The app also splits
+        # records larger than 1024 bytes into blocks. This is necessary only
+        # for firmware images, so we do not do it.
         try:
             await self._client.write_gatt_char(TX_DATA, packet, response=True)
         except BleakError as ex:
             raise BleSessionError(f"could not write to the lock: {ex}") from ex
 
     async def read(self) -> bytes:
-        """Reads the next record the lock sends.
+        """Reads the next record that the lock sends.
 
         :rtype: bytes
-        :raise pyschlage.exceptions.BleSessionError: When no record arrives in
-            time, when the lock disconnects, or when it sends a packet that
-            cannot be reassembled.
+        :raise pyschlage.exceptions.BleSessionError: When no record arrives
+            before the timeout, the lock disconnects, or the lock sends a
+            packet that cannot be assembled into a record.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
@@ -214,11 +215,12 @@ class GattChannel:
 
 
 class BleBackend:
-    """A :class:`pyschlage.aio.LockBackend` that reaches a lock over its radio.
+    """A :class:`pyschlage.aio.LockBackend` that connects to a lock over
+    Bluetooth.
 
-    Only what the lock itself can carry out lives here. Everything the cloud
-    service holds -- access codes, logs, users, notifications -- stays with
-    :class:`pyschlage.aio.Schlage`.
+    This class has only the operations that the lock itself can do. The cloud
+    service keeps access codes, logs, users and notifications. Use
+    :class:`pyschlage.aio.Schlage` for those.
     """
 
     def __init__(self, session: Session, user_id: str) -> None:
@@ -247,15 +249,15 @@ class BleBackend:
         return merge_lock_state(lock, report)
 
     async def get_state(self, lock: Lock) -> Lock:
-        """Reads the lock's current state over the radio.
+        """Reads the current state of the lock over Bluetooth.
 
-        Only what the lock knows about itself is refreshed; everything the
-        cloud service holds is carried over from the snapshot given.
+        Only the data that the lock knows about itself changes. The data from
+        the cloud service stays as it is in the given snapshot.
 
-        This is deliberately not part of :class:`pyschlage.aio.LockBackend`.
-        Reading state from the cloud is
-        :meth:`pyschlage.aio.Schlage.get_lock`, and how a caller should choose
-        between the two is not settled.
+        This method is intentionally not part of
+        :class:`pyschlage.aio.LockBackend`. To read the state from the cloud,
+        use :meth:`pyschlage.aio.Schlage.get_lock`. We have not decided how a
+        caller should choose between the two.
 
         :param lock: The snapshot to refresh.
         :type lock: pyschlage.aio.Lock
@@ -268,8 +270,8 @@ class BleBackend:
     async def set_setting(self, lock: Lock, setting: Setting, value: int) -> Lock:
         """Writes one of the lock's settings.
 
-        The lock does not report the setting back, so the returned snapshot
-        carries what was asked for rather than what the lock stored.
+        The lock does not send back the setting. Thus, the returned snapshot
+        holds the value that you sent, not the value that the lock stored.
 
         :param lock: The lock to modify.
         :type lock: pyschlage.aio.Lock
@@ -282,8 +284,8 @@ class BleBackend:
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
         """
         attribute, field_type = _BLE_ATTRIBUTES[setting]
-        # A bool passes for an int but encodes as CBOR true or false, where the
-        # lock expects an integer.
+        # A bool is an int in Python, but CBOR encodes it as true or false.
+        # The lock expects an integer.
         value = int(value)
         await self._session.write_trait(
             uweave.TRAIT_LOCK_CONFIG, attribute, value, self._user_id
@@ -292,9 +294,9 @@ class BleBackend:
 
 
 ALLEGION_COMPANY_ID = 0x013B
-"""Company id the locks advertise their manufacturer data under."""
+"""Company id of the manufacturer data that the locks advertise."""
 
-# The MAC sits at a fixed offset in that payload, whatever else it holds.
+# The MAC is always at this offset in that payload.
 _ADVERTISED_MAC = slice(7, 13)
 
 _ADVERTISED_NAME_PREFIX = "SCHLAGE"
@@ -302,7 +304,7 @@ _SERIAL_IN_NAME = 8
 
 
 def advertised_mac(advertisement: Any) -> str | None:
-    """Returns the MAC a lock advertises, formatted as the cloud reports it.
+    """Returns the MAC that a lock advertises, in the cloud format.
 
     :param advertisement: A bleak ``AdvertisementData``.
     :rtype: str or None
@@ -314,18 +316,18 @@ def advertised_mac(advertisement: Any) -> str | None:
 
 
 def advertised_name(lock: Lock) -> str | None:
-    """Returns the name a lock advertises itself under, if it can be derived.
+    """Returns the name that a lock advertises, if we can make it.
 
-    A lock advertises ``SCHLAGE`` followed by the last eight hex digits of its
-    serial number, which the cloud reports. Observed on a BE489WB and a
-    BE499WB2, and specified nowhere -- the app never matches on a name, so
-    this has no second source and a model that names itself differently would
-    break it silently. :attr:`pyschlage.aio.Lock.device_uid` is the mechanism
-    with a source; prefer it.
+    A lock advertises ``SCHLAGE`` and then the last eight hex digits of its
+    serial number. The cloud reports the serial number. We saw this on a
+    BE489WB and a BE499WB2, but no document specifies it. The app does not
+    match on a name, so no second source confirms it. If a model uses a
+    different name, this match fails without an error. A source confirms
+    :attr:`pyschlage.aio.Lock.device_uid`, so use that if possible.
 
-    The name is upper-cased. The cloud reports the serial's hex in lower case
-    and the lock advertises it in upper, so comparing the two as they come
-    never matches.
+    The name is in upper case. The cloud reports the serial number in lower
+    case, and the lock advertises it in upper case. Thus, the two do not match
+    unless you change the case.
 
     :param lock: The lock to name.
     :type lock: pyschlage.aio.Lock
@@ -338,10 +340,10 @@ def advertised_name(lock: Lock) -> str | None:
 
 
 def _same_address(left: str | None, right: str | None) -> bool:
-    """Compares two addresses that may be spelled three different ways.
+    """Compares two addresses that can be in three different formats.
 
-    One address reaches this library in three formats, so folding case and
-    dropping separators is load-bearing rather than defensive:
+    This library gets addresses in three formats. Thus, this function must
+    ignore case and remove separators, or the addresses do not match:
 
     ===============  ====================  ========================
     ``macAddress``   ``F0:42:8B:10:71:B1`` colons, upper case
@@ -349,10 +351,10 @@ def _same_address(left: str | None, right: str | None) -> bool:
     advertisement    ``E9:2A:38:77:01:9D`` colons, upper case
     ===============  ====================  ========================
 
-    ``deviceUid`` has no separators because the cloud stores the scanner's own
-    formatting of the advertisement bytes, a zero-padded hex digit pair per
-    byte with nothing between them. Comparing any two of these as they arrive
-    would not match.
+    ``deviceUid`` has no separators because the cloud stores the advertisement
+    bytes as the app formats them: two hex digits for each byte, with no
+    characters between them. Two of these formats do not match without this
+    function.
     """
     if not left or not right:
         return False
@@ -361,20 +363,22 @@ def _same_address(left: str | None, right: str | None) -> bool:
 
 
 def matches(lock: Lock, device: BLEDevice, advertisement: Any) -> bool:
-    """Whether an advertisement is this lock's.
+    """Tells if an advertisement comes from this lock.
 
-    Three identifiers, in the order the evidence supports. ``macAddress`` is
-    what the app matches on first, and it is right wherever a lock advertises
-    the address the cloud knows -- a BE489WB does. An Encode Plus does not: it
-    advertises its Bluetooth radio's address, which the cloud reports
-    separately as ``deviceUid``, and the app falls back to comparing that for
-    exactly that family. The serial-derived name is last because it is an
-    observation with no second source, unlike the other two.
+    This function tries three identifiers, most reliable first.
 
-    Nothing matches on a name alone being Schlage-ish: two locks both
-    advertise as ``SCHLAGE...``, and connecting to the wrong one produces a
-    handshake that passes its first step and then dies, which reads exactly
-    like a protocol bug.
+    1. ``macAddress``. The app tries this first. It is correct when a lock
+       advertises the address that the cloud knows. A BE489WB does this.
+    2. ``deviceUid``. An Encode Plus advertises the address of its Bluetooth
+       radio, which the cloud reports separately as ``deviceUid``. The app
+       uses this only for that family.
+    3. The name made from the serial number. This is last because we only
+       saw it. No second source confirms it.
+
+    This function does not match a lock only because its name looks like a
+    Schlage name. All the locks we saw advertise ``SCHLAGE...``. If you connect to the
+    wrong lock, the first step of the handshake passes and then the
+    connection stops. This looks the same as a protocol bug.
 
     :param lock: The lock to look for.
     :type lock: pyschlage.aio.Lock
@@ -395,12 +399,12 @@ def matches(lock: Lock, device: BLEDevice, advertisement: Any) -> bool:
 
 
 async def discover(timeout: float = 10.0) -> dict[str, tuple[BLEDevice, Any]]:
-    """Scans for anything advertising as an Allegion device.
+    """Scans for all devices that advertise as Allegion devices.
 
-    The scan is deliberately unfiltered. Filtering on the uWeave service finds
-    nothing: an advertisement has 31 bytes to spend and the locks do not spend
-    them naming a service they hold, and bleak discards any advertisement
-    carrying no service UUIDs once a filter is set.
+    The scan intentionally has no service filter. A filter on the uWeave
+    service finds nothing. An advertisement has only 31 bytes, and the locks
+    do not use them for service UUIDs. When a filter is set, bleak discards
+    all advertisements that have no service UUIDs.
 
     :param timeout: Seconds to scan for.
     :type timeout: float
@@ -416,15 +420,16 @@ async def discover(timeout: float = 10.0) -> dict[str, tuple[BLEDevice, Any]]:
 
 
 async def find_lock(lock: Lock, *, timeout: float = 10.0) -> BLEDevice | None:
-    """Scans for one lock and returns its device, or None if it is not there.
+    """Scans for one lock and returns its device, or None if it is not found.
 
-    This returns as soon as the lock is seen.
+    This function returns immediately when it finds the lock.
 
-    A lock that is asleep does not advertise; a keypad press wakes it.
+    A lock that is asleep does not advertise. Push a key on the keypad to
+    wake it.
 
     :param lock: The lock to look for.
     :type lock: pyschlage.aio.Lock
-    :param timeout: Seconds to scan for before giving up.
+    :param timeout: Seconds to scan before the function stops.
     :type timeout: float
     :rtype: bleak.backends.device.BLEDevice or None
     """
@@ -447,23 +452,24 @@ async def connect(
 ) -> AsyncIterator[BleBackend]:
     """Connects to a lock, opens a session and yields a backend for it.
 
-    The session is torn down on exit, and the radio link dropped if this
-    opened it. A client passed in must already be connected, and is left
-    connected for its owner to close.
+    On exit, this function closes the session. If this function opened the
+    Bluetooth connection, it also closes the connection. If you give a
+    client, it must be connected already. This function does not disconnect
+    it, so you must close it.
 
     :param device: The lock, its address, or a connected client for it.
     :type device: bleak.backends.device.BLEDevice or bleak.BleakClient or str
-    :param sat: The lock's SAT macaroon, as the hex the cloud service reports
-        in :attr:`pyschlage.aio.Lock.sat` or as the bytes it decodes to.
+    :param sat: The SAT macaroon of the lock, as the hex string from
+        :attr:`pyschlage.aio.Lock.sat` or as the decoded bytes.
     :type sat: str or bytes
-    :param cat: The lock's Cloud Access Token, in the same form, from
+    :param cat: The Cloud Access Token of the lock, in the same form, from
         :attr:`pyschlage.aio.Lock.cat`.
     :type cat: str or bytes
     :param user_id: The account making the changes, which the lock records.
     :type user_id: str
-    :param mint_cat: Mints a fresh Cloud Access Token, for the case where the
-        lock asks for one. :meth:`pyschlage.aio.Schlage.mint_cat` does this
-        once the lock is bound to it.
+    :param mint_cat: Gets a new Cloud Access Token if the lock asks for one.
+        :meth:`pyschlage.aio.Schlage.mint_cat` does this if you bind the lock
+        to it.
     :type mint_cat: collections.abc.Callable or None
     :param auth_mode: Where the tokens came from.
     :type auth_mode: pyschlage.ble.AuthMode
@@ -471,11 +477,11 @@ async def connect(
     :type timeout: float
     :raise pyschlage.exceptions.BleSessionError: When the handshake fails.
     :raise pyschlage.exceptions.UWeaveError: When the lock rejects the session.
-    :raise TypeError: When the device is None, as :func:`find_lock` returns for
-        a lock it did not see.
+    :raise TypeError: When the device is None. :func:`find_lock` returns None
+        when it does not find the lock.
     """
-    # Not a check for BleakClient: Home Assistant replaces that class at
-    # runtime, so a good client need not be an instance of the one held here.
+    # Do not check for BleakClient. Home Assistant replaces that class at
+    # runtime, so a valid client is possibly not an instance of our class.
     if device is None:
         raise TypeError("device is None; find_lock() returns that for an unseen lock")
     connection: AbstractAsyncContextManager[BleakClient] = (
@@ -491,10 +497,10 @@ async def connect(
             await session.open(sat, cat, auth_mode=auth_mode)
             yield BleBackend(session, user_id)
         finally:
-            # A lock that rejects the session drops the link, and unsubscribing
-            # from a characteristic on a connection that has gone away raises.
-            # Letting that through would replace the handshake failure with a
-            # complaint about service discovery, which is how a real diagnosis
-            # gets lost. The link is closing regardless.
+            # A lock that rejects the session disconnects. Unsubscribing on a
+            # closed connection raises an error. If we let that error through,
+            # it replaces the handshake error with an error about service
+            # discovery, and the real cause is lost. The connection closes in
+            # all cases.
             with suppress(Exception):
                 await channel.stop()

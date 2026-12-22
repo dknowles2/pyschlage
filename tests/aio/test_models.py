@@ -37,8 +37,8 @@ class TestLock:
     def test_sat_falls_back_to_the_top_level(
         self, wifi_lock_json: dict[str, Any]
     ) -> None:
-        # The app reads the BLE session tokens out of the attributes map, but
-        # the same document carries them at the top level too.
+        # The app reads the BLE session tokens from the attributes map. The
+        # same document also has them at the top level.
         del wifi_lock_json["attributes"]["SAT"]
         assert Lock.from_json(wifi_lock_json)._sat == "98765"
 
@@ -60,8 +60,9 @@ class TestLock:
         assert lock != replace(lock, is_locked=False)
 
     def test_raw_json_is_not_compared(self, wifi_lock_json: dict[str, Any]) -> None:
-        # Two snapshots describing the same state are equal even when the
-        # payloads they came from differ, so consumers can skip redundant work.
+        # Two snapshots with the same state are equal, also when their source
+        # payloads are different. Thus, callers can skip work that is not
+        # necessary.
         lock = Lock.from_json(wifi_lock_json)
         other_json = dict(wifi_lock_json, lastUpdated="2024-01-01T00:00:00.000Z")
         assert lock == Lock.from_json(other_json)
@@ -217,8 +218,9 @@ class TestAccessCode:
         code = AccessCode.from_json(
             access_code_json, device_id="__wifi_uuid__", device_type="be489wifi"
         )
-        # Lock-local wall-clock time, not instants: the seconds on the wire
-        # are the lock's own clock fields counted from the epoch.
+        # These are local clock times of the lock, not instants. The seconds
+        # in the payload come from the clock fields of the lock, counted from
+        # the epoch.
         assert code.schedule == TemporarySchedule(
             start=datetime(1970, 1, 1, 0, 16, 40),
             end=datetime(1970, 1, 1, 0, 33, 20),
@@ -254,5 +256,5 @@ class TestNewAccessCode:
                 "endMinute": 59,
             },
         }
-        # A new code has no id yet, so none is sent.
+        # A new code has no id yet, so no id is sent.
         assert "accesscodeId" not in code.to_json()

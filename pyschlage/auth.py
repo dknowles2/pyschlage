@@ -34,8 +34,8 @@ CLIENT_SECRET = "1kfmt18bgaig51in4j4v1j3jbe7ioqtjhle5o6knqc5dat0tpuvo"
 USER_POOL_REGION = "us-west-2"
 USER_POOL_ID = USER_POOL_REGION + "_2zhrVs9d4"
 
-# Renew the access token this long before it actually expires, so that it
-# cannot lapse in between the expiry check and the request that uses it.
+# Renew the access token this many seconds before it expires. Then it cannot
+# expire between the expiry check and the request that uses it.
 _EXPIRY_SKEW = timedelta(seconds=60)
 
 _R = TypeVar("_R")
@@ -88,9 +88,9 @@ class _Cognito(pycognito.Cognito):
     """pycognito.Cognito subclass with a timezone-safe check_token().
 
     ``pycognito.Cognito.check_token()`` compares naive local datetimes
-    (``datetime.now()`` vs ``datetime.fromtimestamp(exp)``), which treats
-    newly issued tokens as immediately expired during a DST fall-back hour
-    because Python ignores ``fold`` when comparing naive datetimes.
+    (``datetime.now()`` and ``datetime.fromtimestamp(exp)``). Python ignores
+    ``fold`` when it compares naive datetimes. Thus, in the hour that repeats
+    when DST ends, a new token seems to expire immediately.
     """
 
     def check_token(self, renew: bool = True) -> bool:
@@ -105,7 +105,7 @@ class _Cognito(pycognito.Cognito):
 
 
 class _ThreadSafeRequestsSrpAuth(utils.RequestsSrpAuth):
-    """RequestsSrpAuth subclass that serializes token authentication and renewal."""
+    """RequestsSrpAuth subclass that lets only one thread authenticate or renew."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -146,9 +146,9 @@ class Auth:
         self._password = password
         self._user_id: str | None = None
         self._user_id_lock = threading.Lock()
-        # Created on first use, per event loop. An asyncio.Lock binds to the
-        # loop that first contends on it, so one made here would break an Auth
-        # reused across asyncio.run() calls.
+        # Made on first use, one for each event loop. An asyncio.Lock binds to
+        # the first loop that waits on it. If we made it here, an Auth used in
+        # more than one asyncio.run() call would fail.
         self._async_lock: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
         self._rejected_token: str | None = None
 
@@ -162,39 +162,40 @@ class Auth:
         self.auth(requests.Request())
 
     async def async_access_token(self) -> str:
-        """Returns a valid access token, minting a new one if needed.
+        """Returns a valid access token. Gets a new token if necessary.
 
-        The Cognito library is synchronous, so minting and renewal are
-        dispatched to a worker thread. That is only paid when a token is
-        actually minted (roughly once an hour); the common path checks the
-        cached token's expiry locally and does no I/O at all.
+        The Cognito library is synchronous, so a worker thread gets and renews
+        tokens. This occurs only when a new token is necessary (about one time
+        each hour). Usually, this method only checks the expiry of the cached
+        token locally, with no I/O.
 
         :rtype: str
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         :meta private:
         """
-        # Read once, so the token checked is the token returned even if a
-        # thread on the synchronous path renews in between.
+        # Read the token one time. Then the token that we check is the token
+        # that we return, even if a synchronous thread renews it meanwhile.
         token = self.cognito.access_token
         if not self._needs_token(token):
             return token
 
         async with self._loop_lock():
-            # Another task may have minted one while we waited for the lock.
+            # Another task possibly got a token while we waited for the lock.
             token = self.cognito.access_token
             if self._needs_token(token):
                 token = await asyncio.to_thread(self._blocking_get_token)
         return token
 
     def invalidate_access_token(self, token: str) -> None:
-        """Marks a token the service rejected, so the next call mints another.
+        """Marks a token that the service rejected. The next call gets a new one.
 
-        Only ``token`` is marked, and only while it is still the current token.
-        A late rejection of a token already replaced must not overwrite the
-        mark on the one that replaced it, which may itself have been rejected.
+        This marks only ``token``, and only if it is still the current token.
+        A rejection can arrive after a new token replaced the old one. That
+        rejection must not change the mark on the new token, which possibly was
+        also rejected.
 
-        :param token: The access token the service rejected.
+        :param token: The access token that the service rejected.
         :type token: str
         :meta private:
         """
@@ -214,15 +215,15 @@ class Auth:
 
     @_translate_auth_errors
     def _blocking_get_token(self) -> str:
-        """Authenticates or renews. Must be called from a worker thread.
+        """Authenticates or renews. Call this only from a worker thread.
 
-        Holds the lock the synchronous path renews under, so that one
-        :class:`Auth` used from both a thread and an event loop never renews the
-        same Cognito tokens twice at once. The asyncio lock in
-        :meth:`async_access_token` only orders tasks against each other.
+        This method holds the same lock as the synchronous renewal. Thus, if a
+        thread and an event loop both use one :class:`Auth`, they do not renew
+        the same Cognito tokens at the same time. The asyncio lock in
+        :meth:`async_access_token` only puts tasks in order.
         """
         with self.auth._lock:
-            # The synchronous path may have renewed while this waited.
+            # The synchronous code possibly renewed while we waited.
             token = self.cognito.access_token
             if not self._needs_token(token):
                 return token
@@ -231,9 +232,9 @@ class Auth:
                     self.cognito.renew_access_token()
                     return self.cognito.access_token
                 except ClientError as ex:
-                    # Only a rejected refresh token calls for signing in again.
-                    # Throttling or a service fault would only be made worse by
-                    # the two extra round trips, so those are raised.
+                    # Sign in again only if the service rejected the refresh
+                    # token. Two more requests would make throttling or a
+                    # service fault worse, so we raise those errors.
                     code = ex.response.get("Error", {}).get("Code")
                     if code != "NotAuthorizedException":
                         raise
@@ -257,7 +258,7 @@ class Auth:
     def request(
         self, method: str, path: str, base_url: str = BASE_URL, **kwargs
     ) -> requests.Response:
-        """Performs a request against the Schlage WiFi cloud service.
+        """Sends a request to the Schlage WiFi cloud service.
 
         :meta private:
         """

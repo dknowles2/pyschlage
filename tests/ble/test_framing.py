@@ -98,7 +98,7 @@ class TestReassembler:
         reassembler.feed(bytes([0x08]) + b"one")
         with pytest.raises(ValueError, match="out of sequence"):
             reassembler.feed(bytes([header]) + b"x")
-        # The partial record went with it.
+        # The partial record was also discarded.
         with pytest.raises(ValueError, match="never started"):
             reassembler.feed(bytes([0x14]) + b"x")
 

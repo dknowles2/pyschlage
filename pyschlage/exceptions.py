@@ -8,7 +8,7 @@ class Error(Exception):
 
 
 class NotAuthenticatedError(Error):
-    """Raised when a request is made to an unauthenticated object."""
+    """Raised when you make a request on an object that is not authenticated."""
 
 
 class NotAuthorizedError(Error):
@@ -29,15 +29,15 @@ class UnknownError(Error):
 
 
 class InvalidCodeError(Error, ValueError):
-    """Raised when an access code is not one the lock will accept.
+    """Raised when the lock will not accept an access code.
 
-    Also a :class:`ValueError`, since a non-numeric access code previously
-    raised that from within a save operation.
+    This is also a :class:`ValueError`. In earlier versions, a save with an
+    access code that was not a number raised :class:`ValueError`.
     """
 
 
 class BleSessionError(Error):
-    """Raised when a Bluetooth LE session cannot be established or verified."""
+    """Raised when a Bluetooth LE session cannot open or cannot be verified."""
 
 
 class UWeaveError(Error):
@@ -46,12 +46,11 @@ class UWeaveError(Error):
     def __init__(self, message: str, code: int | None = None) -> None:
         """Initializes a UWeaveError.
 
-        :param message: A human readable description of the failure.
+        :param message: A description of the failure.
         :type message: str
-        :param code: The uWeave error code the lock reported, where it
-            reported one.
+        :param code: The uWeave error code that the lock reported, if any.
         :type code: int or None
         """
         super().__init__(message)
         self.code = code
-        """The uWeave error code the lock reported, or None."""
+        """The uWeave error code that the lock reported, or None."""

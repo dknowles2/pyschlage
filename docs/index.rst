@@ -70,10 +70,10 @@ Reading activity logs
 Asynchronous usage
 ===================
 
-:mod:`pyschlage.aio` offers the same functionality to callers running inside
-an event loop. The models there are immutable snapshots and the client owns
-every request, so methods that change a lock return the updated snapshot
-rather than modifying the one passed in.
+:mod:`pyschlage.aio` gives the same functions to code that runs in an event
+loop. Its models are immutable snapshots, and the client sends all requests.
+Thus, a method that changes a lock returns an updated snapshot. It does not
+change the snapshot that you gave it.
 
 .. code-block:: python
 
@@ -86,8 +86,8 @@ rather than modifying the one passed in.
     'My lock'
     True
 
-The synchronous API above is unchanged and remains supported; pick whichever
-suits the program.
+The synchronous API above does not change, and we continue to support it.
+Use the API that is best for your program.
 
 
 Handling errors
@@ -123,7 +123,7 @@ To install pyschlage, run this command in your terminal:
 Source code
 -----------
 
-Pyschlage is actively developed on Github, where the code is
+Pyschlage is developed on GitHub, where the code is
 `always available <https://github.com/dknowles2/pyschlage>`_.
 
 You can either clone the public repository:
@@ -140,8 +140,8 @@ Or download the latest
 
     $ curl -OL https://github.com/dknowles2/pyschlage/tarball/main
 
-Once you have a copy of the source, you can embed it in your own Python
-package, or install it into your site-packages easily:
+When you have a copy of the source, you can put it in your own Python
+package, or install it into your site-packages:
 
 .. code-block:: bash
 

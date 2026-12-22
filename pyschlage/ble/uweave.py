@@ -1,12 +1,13 @@
 """The uWeave RPC envelope.
 
-A record is a CBOR map with small integer keys: the API being called, the
-method within it, and either params or a result. A failure carries an error
-map instead of a result.
+A record is a CBOR map with small integer keys. The keys hold the API to
+call, the method in that API, and the params or the result. If the call
+fails, the record holds an error map and no result.
 
-Only the calls ``PROTOCOL.md`` documents precisely are built here. Where it
-records a call's existence but not its params -- most of the commissioning and
-firmware operations -- there is no builder, since one would be a guess.
+This module only builds the calls that ``PROTOCOL.md`` fully records. For
+some calls, ``PROTOCOL.md`` gives only the name and not the params. Most of
+the commissioning and firmware calls are of this type. This module has no
+builder for them, because a builder would be a guess.
 """
 
 from __future__ import annotations
@@ -26,13 +27,13 @@ API_ID = 1
 METHOD_ID = 2
 """Envelope key holding what this package calls the method.
 
-libuweave calls this key the request id, and a lock echoes it in its reply. So
-the lock probably does not act on it at all, and the trait and attribute decide
-what a call does. That is an inference, but it fits what was seen on
-:data:`TRAIT_ACCESS_CODE`, where a "get" added a code.
+libuweave calls this key the request id. The lock sends the same value back
+in its reply. Thus, the lock probably ignores this value, and the trait and
+attribute decide what a call does. We did not prove this, but it agrees with
+what we saw on :data:`TRAIT_ACCESS_CODE`, where a "get" added a code.
 
-The app hardcodes a constant per operation rather than counting up, and this
-sends the same constants.
+The app uses one fixed value for each operation. It does not count up. This
+package sends the same fixed values.
 """
 
 ERROR = 3
@@ -47,10 +48,10 @@ PARAMS = 16
 RESULT = 17
 """Envelope key holding the call's result.
 
-Note that this collides with :data:`REPORT_OPERATING_MODE`, which is also
-``17``. Unwrapping "key 17 if it is there" is therefore ambiguous in general;
-see :meth:`pyschlage.ble.session.Session.call` for why it is safe for the
-replies this library reads.
+:data:`REPORT_OPERATING_MODE` also has the value ``17``. Thus, a rule such as
+"use key 17 if it is there" is not always correct. See
+:meth:`pyschlage.ble.session.Session.call` for why the rule is safe for the
+replies that this library reads.
 """
 
 COMMAND_STATE = 4
@@ -59,7 +60,8 @@ COMMAND_STATE = 4
 COMMAND_DONE = 0
 """The :data:`COMMAND_STATE` of a command that ran and succeeded.
 
-libuweave's others are 1 in progress, 2 error, 3 queued and 4 cancelled.
+libuweave also has these states: 1 in progress, 2 error, 3 queued, and 4
+cancelled.
 """
 
 COMMAND_ERROR = 18
@@ -71,10 +73,10 @@ API_AUTHORIZATION = 5
 API_LOCK_STATE = 6
 """API that reads a lock's current state.
 
-Its reply is the one that does not put its payload at ``[17][17]``. The report
-is still inside :data:`RESULT`, four map levels further in, so
-:meth:`pyschlage.ble.session.Session.call` is no use to it and
-:func:`lock_state_report` walks to it instead.
+This is the only reply that does not put its payload at ``[17][17]``. The
+report is in :data:`RESULT`, but four map levels down. Thus,
+:meth:`pyschlage.ble.session.Session.call` cannot get it, and
+:func:`lock_state_report` gets it instead.
 """
 
 API_TRAIT = 8
@@ -85,10 +87,9 @@ class AuthMode(IntEnum):
     """Where the tokens that authorize a session came from."""
 
     PAIRING = 1
-    """The lock itself, which issued them when it was paired locally.
+    """The lock, which issued the tokens when it was paired locally.
 
-    This has not been run from here. It is what schlage-uweave sends to a
-    BE459.
+    We did not test this mode. schlage-uweave sends it to a BE459.
     """
 
     TOKEN = 2
@@ -98,57 +99,58 @@ class AuthMode(IntEnum):
 METHOD_AUTHORIZE = 1
 """Method that authorizes a session."""
 
-# Methods 2, 3 and 5 mean different things on different traits, and have no
-# names here for that reason. They were once called METHOD_ADD, METHOD_UPDATE
-# and METHOD_LIST, from the call sites outside TRAIT_ACCESS_CODE, and on that
-# trait all three names are wrong in the worst direction: 2 deletes a code, 3
-# adds or overwrites one, and 5 deletes every code on the lock. A name that is
-# true of one trait and dangerous on another is worse than a number, because it
-# travels with the constant while any warning stays where it was written.
+# Methods 2, 3 and 5 do different things on different traits, so they have no
+# names. Their old names were METHOD_ADD, METHOD_UPDATE and METHOD_LIST. These
+# names came from traits other than TRAIT_ACCESS_CODE. On that trait, all
+# three names are dangerously wrong: 2 deletes a code, 3 adds or overwrites a
+# code, and 5 deletes all codes on the lock. A name that is correct on one
+# trait and dangerous on another is worse than a number. The name goes where
+# the constant goes, but a warning stays where it was written.
 
 METHOD_2 = 2
-"""Method id 2, whose meaning depends on the trait it is sent to.
+"""Method id 2. What it does depends on the trait.
 
-On :data:`TRAIT_LOCK_CONFIG` it reads a scalar. On :data:`TRAIT_ACCESS_CODE`
-it deletes one access code, keyed by the code's value. Do not reach for it on
-a trait where it has not been observed.
+On :data:`TRAIT_LOCK_CONFIG` it reads a single value. On
+:data:`TRAIT_ACCESS_CODE` it deletes the access code that has the given value.
+Do not send it to a trait where nobody has seen it used.
 """
 
 METHOD_3 = 3
-"""Method id 3, whose meaning depends on the trait it is sent to.
+"""Method id 3. What it does depends on the trait.
 
-On :data:`TRAIT_ACCESS_CODE` it adds a code, overwrites a code or selects one
-for reading, depending only on the attribute. Under :data:`API_LOCK_STATE` the
-same id reads the lock state, which is :data:`METHOD_READ_LOCK_STATE`.
+On :data:`TRAIT_ACCESS_CODE` it adds a code, overwrites a code, or selects a
+code to read. Only the attribute decides which. Under :data:`API_LOCK_STATE`
+the same id reads the lock state (:data:`METHOD_READ_LOCK_STATE`).
 """
 
 METHOD_GET = 4
-"""Method that reads a trait's attribute on every trait but one.
+"""Method that reads an attribute of a trait, on all traits except one.
 
-Not on :data:`TRAIT_ACCESS_CODE`. This id with attribute 0 correlates with an
-access code being added, on two locks, so there it writes. Reading a trait is
-what this does everywhere it has been sent deliberately, which is not the same
-as what it does everywhere.
+It does not read on :data:`TRAIT_ACCESS_CODE`. On two locks, this id with
+attribute 0 added an access code, so on that trait it writes. On each trait
+where we sent it intentionally, it read the attribute. That does not prove
+that it reads on all traits.
 """
 
 METHOD_5 = 5
-"""Method id 5, whose meaning depends on the trait it is sent to.
+"""Method id 5. What it does depends on the trait.
 
-On :data:`TRAIT_ACCESS_CODE` with attribute 2 it deletes every access code on
-the lock, with no confirmation and no undo.
+On :data:`TRAIT_ACCESS_CODE` with attribute 2 it deletes all access codes on
+the lock. It does not ask for confirmation, and you cannot undo it.
 """
 
 METHOD_SET = 7
 """Method that writes a trait's attribute.
 
-The other id that appears to mean the same thing on every trait observed.
+This id and :data:`METHOD_GET` are the only ids that seem to do the same thing
+on all the traits we saw.
 """
 
 METHOD_READ_LOCK_STATE = 3
 """Method that reads the lock state, under :data:`API_LOCK_STATE`.
 
-Method ids are scoped to their API, so this is not :data:`METHOD_3`
-despite sharing its number.
+Each API has its own method ids. Thus, this is not :data:`METHOD_3`, although
+the two have the same number.
 """
 
 TRAIT_LOCK_DATA = 1
@@ -157,20 +159,20 @@ TRAIT_LOCK_DATA = 1
 TRAIT_ACCESS_CODE = 4
 """Trait holding a lock's access codes and credentials.
 
-Nothing here builds a call against it, and nothing should without a reason
-better than curiosity.
+This module builds no calls for this trait. Do not add one unless you have a
+good reason.
 
 .. danger::
 
-   Reading this trait is not safe to work out by trying ids. An attempt to do
-   so, sending methods and attributes that returned reply-shaped answers,
-   added an access code to two locks and deleted every code on one of them.
-   The lock's event log is the only reason that was noticed: the replies looked
-   like reads throughout.
+   Do not try different ids to find how to read this trait. We tried this.
+   The lock sent replies that looked like normal replies. But the calls added
+   an access code to two locks and deleted all codes on one lock. We only
+   found this in the lock's event log, because all the replies looked like
+   reads.
 
-   ``METHOD_GET`` is not a read here, whatever it is elsewhere -- that method
-   with attribute 0 is what both added codes correlate with. These are the
-   shapes to recognise and not send, from the Android app:
+   ``METHOD_GET`` is not a read on this trait. Both added codes occurred
+   after that method with attribute 0. These are the calls from the Android
+   app. Know them and do not send them:
 
    .. code-block:: text
 
@@ -179,12 +181,12 @@ better than curiosity.
       add a code         {1: 8, 2: 3, 16: {0: 4, 1: 0, 2: {...}}}
       overwrite a code   {1: 8, 2: 3, 16: {0: 4, 1: 4, 2: {...}}}
 
-   Deleting one code is keyed by the code's value rather than its UUID, so a
-   stale value deletes whatever now holds it.
+   To delete one code, you send the value of the code, not its UUID. If the
+   value is out of date, the call deletes the code that has that value now.
 
-Access codes are the cloud service's business in this library, on every
-transport. :class:`pyschlage.aio.LockBackend` carries only the operations every
-backend can perform, and this is not one of them.
+In this library, only the cloud service manages access codes, on all
+transports. :class:`pyschlage.aio.LockBackend` has only the operations that all
+backends can do. Access codes are not one of them.
 """
 
 TRAIT_LOCK_CONFIG = 5
@@ -193,7 +195,7 @@ TRAIT_LOCK_CONFIG = 5
 TRAIT_ACCESS_POINT = 6
 """Trait holding the WiFi access point parameters."""
 
-# Attributes of TRAIT_LOCK_DATA. Each is readable or writable, not both.
+# Attributes of TRAIT_LOCK_DATA. You can read or write each one, not both.
 LOCK_STATE_WRITE = 0
 MANUFACTURER_NAME = 2
 MODEL_NAME = 3
@@ -204,28 +206,29 @@ CURRENT_TIME = 7
 BATTERY_LEVEL = 12
 EXTENDED_FIRMWARE_VERSIONS = 15
 
-# Attributes of TRAIT_LOCK_CONFIG, as (read, write) pairs. The writable
-# attribute is consistently the readable one minus one.
+# Attributes of TRAIT_LOCK_CONFIG, as (read, write) pairs. The write
+# attribute is always the read attribute minus one.
 BEEPER_ENABLED = (3, 2)
 AUTO_LOCK_TIME = (5, 4)
 ALARM_SELECTION = (9, 8)
 ALARM_SENSITIVITY = (11, 10)
 LOCK_AND_LEAVE_ENABLED = (13, 12)
 ACCESS_CODE_LENGTH = (15, None)
-# A BE489WB answers -16 here. That is -4 hours if the unit is quarter hours,
-# which would fit the lock's location, but the unit is not established and
-# nothing in the app interprets the value.
+# A BE489WB sends -16 here. If the unit is quarter hours, that is -4 hours,
+# which agrees with the location of the lock. But we do not know the unit,
+# and the app does not use the value.
 TIMEZONE = (21, 20)
 MAX_USER_CODES = (None, 28)
-# Operating mode does not follow the getter-minus-one rule: the write id
-# depends on what is being asked for. 23 sets the mode normally, 26 enables
-# simultaneous mode, and 27 is the id a Sense Pro takes.
+# Operating mode does not follow the "read minus one" rule. The write id
+# depends on the request: 23 sets the mode, 26 enables simultaneous mode, and
+# a Sense Pro uses 27.
 OPERATING_MODE = (27, 23)
 OPERATING_MODE_SIMULTANEOUS_WRITE = 26
 OPERATING_MODE_SENSE_PRO_WRITE = 27
 
-# Keys of a lock-state report. The report comes back directly under RESULT,
-# unlike a trait read, which nests its payload one level deeper.
+# Keys of a lock-state report. A trait read puts its payload one level below
+# RESULT. A lock-state report uses a different path (see
+# _LOCK_STATE_REPORT_PATH).
 REPORT_LOCK_STATE = 0
 REPORT_BATTERY_STATE = 12
 REPORT_ALARM_SELECTION = 14
@@ -236,34 +239,35 @@ REPORT_DUAL_DOOR_PAIRING = 128
 REPORT_DUAL_DOOR_MAC = 129
 REPORT_DUAL_DOOR_CONFIG = 130
 
-# Real locks send keys nothing above accounts for, and nothing in the app
-# looks any of them up, so what writes them cannot be learned from it either.
-# They are left alone rather than guessed at.
+# Real locks also send keys that are not in the list above. The app does not
+# read these keys, so the app does not tell us what they mean. We do not map
+# them, because a map would be a guess.
 #
 #   BE489WB  {13: 0, 15: 0, 16: 0, 18: 1, 19: 17, 20: '15.00.01367012'}
 #   BE499WB2 {13: 0, 15: 3, 16: 0, 18: 1, 19: 2, 20: '05.00.01300215', 22: 2}
 #
-# Key 19 counts something that advances per session. The BE489WB reported 17
-# and then 18 across two connections minutes apart, with nothing else about
-# the lock changed; the BE499WB2, connected to far less, reported 2 both
-# times. So it is a counter rather than a constant, which rules out reading it
-# as a state or a mode. What it counts is unknown.
+# Key 19 is a counter that increases between sessions. The BE489WB sent 17
+# and then 18 on two connections a few minutes apart. Nothing else on the
+# lock changed. The BE499WB2 had far fewer connections and sent 2 both times.
+# Thus, key 19 is a counter, not a fixed value, so it is not a state or a
+# mode. We do not know what it counts.
 #
-# Key 20 is probably the main firmware version: it equals what trait 1
-# attribute 5 returns on both locks, and the app fetches the string that way
-# while ignoring the copy in the report. Probably is not enough to map it.
+# Key 20 is probably the main firmware version. On both locks it is equal to
+# the value from trait 1, attribute 5. The app reads the firmware version from
+# that attribute and ignores key 20. "Probably" is not sufficient to map it.
 #
-# Keys 15 and 19 differ between the two models and 22 appears on only one,
-# while each held the same value across repeated reads of the same lock. So
-# they describe the lock rather than report its state -- a capability or a
-# configuration -- which is as far as two locks narrow it.
+# Keys 15 and 19 are different on the two models, and only one model sends
+# key 22. On each lock, these keys kept the same value on all reads. Thus,
+# they probably describe the lock (a capability or a configuration), not its
+# current state. Two locks do not tell us more than that.
 #
-# Neither lock reports key 25 at all, which is why every key here is checked
-# rather than assumed -- including on a model expected to have a door sensor.
+# Neither lock sends key 25. For this reason, the code checks each key and
+# does not assume that it is present. This applies also to models that
+# possibly have a door sensor.
 
-# Where a lock-state reply hides its report, relative to the envelope's
-# result. Every other reply this library reads nests once more, under RESULT
-# again; this one goes four map levels deeper instead.
+# The path to the report in a lock-state reply, from the result of the
+# envelope. All other replies that this library reads put the payload one
+# level down, under RESULT again. This reply puts it four map levels down.
 _LOCK_STATE_REPORT_PATH = (1, 0, 0, 1)
 
 # Params of an authorization call.
@@ -310,9 +314,9 @@ def encode_request(api_id: int, method_id: int, params: Any = None) -> bytes:
 def decode_response(record: bytes) -> Any:
     """Decodes a response record and returns its result.
 
-    A trait read nests its payload one level deeper, under another
-    :data:`RESULT` key; a lock-state report is the result itself. The caller
-    knows which it asked for.
+    A trait read puts its payload one level down, under a second
+    :data:`RESULT` key. A lock-state reply puts its report at a different
+    path. The caller knows which call it made, so the caller gets the payload.
 
     :param record: The decoded, decrypted CBOR record.
     :type record: bytes
@@ -339,13 +343,13 @@ def _error_code(error: Any) -> Any:
 def command_result(result: Any) -> Any:
     """Returns what a trait call produced, from the result of its envelope.
 
-    That result is itself an object with a state. A lock can accept a request,
-    so that the envelope carries no error, and report in here that the command
-    failed or has not finished.
+    The result is an object that has a state. A lock can accept a request, so
+    the envelope has no error, and then report in this object that the command
+    failed or did not finish.
 
-    No lock has been seen to do so: this follows libuweave. A result with no
-    state is taken as done, and one that is not shaped like a command at all is
-    returned as it came.
+    We did not see a lock do this. This function follows libuweave. If the
+    result has no state, the command is done. If the result is not a command
+    object, this function returns it unchanged.
 
     :param result: The envelope's result, as :func:`decode_response` returns
         it for an :data:`API_TRAIT` call.
@@ -380,12 +384,12 @@ def _path_to(depth: int) -> str:
 
 
 def lock_state_report(result: Any) -> Any:
-    """Digs the report out of a lock-state reply.
+    """Gets the report from a lock-state reply.
 
-    Every level is a map keyed by an unsigned integer, none of them arrays:
-    the app's chain is five ``Map.get(UnsignedInteger)`` calls, and in the CBOR
-    library it bundles ``get`` exists only on maps, so an array level could not
-    have compiled.
+    Each level is a map with unsigned integer keys. No level is an array. The
+    app gets the report with five ``Map.get(UnsignedInteger)`` calls. In the
+    CBOR library that the app uses, only maps have ``get``, so the app code
+    could not compile if a level were an array.
 
     :param result: The envelope's result, as :func:`decode_response` returns
         it.
@@ -419,8 +423,8 @@ def authorize_cat(cat: bytes, mode: AuthMode = AuthMode.TOKEN) -> bytes:
     """
     params: dict[int, Any] = {_AUTH_KIND: int(mode)}
     if mode is AuthMode.TOKEN:
-        # The app sends this with a cloud token. schlage-uweave calls the key
-        # deprecated and leaves it out when it authorizes a paired lock.
+        # The app sends this key with a cloud token. schlage-uweave says that
+        # the key is deprecated, and does not send it to a paired lock.
         params[_AUTH_ROLE] = _AUTH_ROLE_DEFAULT
     params[_AUTH_TOKEN] = cat
     return encode_request(API_AUTHORIZATION, METHOD_AUTHORIZE, params)
@@ -433,8 +437,9 @@ def read_trait(trait: int, attribute: int, method_id: int = METHOD_GET) -> bytes
     :type trait: int
     :param attribute: The attribute of that trait.
     :type attribute: int
-    :param method_id: The method to call. The default suits a trait read; the
-        lock config group's scalar reads use :data:`METHOD_2` instead.
+    :param method_id: The method to call. Use the default for a trait read.
+        For single-value reads of the lock config group, use
+        :data:`METHOD_2`.
     :type method_id: int
     :rtype: bytes
     """
@@ -484,10 +489,10 @@ def set_locked(locked: bool, user_id: str) -> bytes:
     :rtype: bytes
     :raise ValueError: When the user id is not a UUID.
     """
-    # The app sends its enum's ordinal, which happens to equal the numeric
-    # value for every state that is ever written: it declares UNLOCKED(0)
-    # through DEADLOCKED(6) in order, and only INVALID(-1) sits out of place.
-    # So sending the value, as int() does, is simply correct. Deriving the
-    # number from a reimplementation's own declaration order would not be.
+    # The app sends the ordinal of its enum. For each state that the app
+    # writes, the ordinal is equal to the value. This is because the app
+    # declares UNLOCKED(0) to DEADLOCKED(6) in order, and only INVALID(-1) is
+    # out of order. Thus, int() sends the correct value. Do not use the
+    # declaration order of a different enum to get the number.
     state = LockState.LOCKED if locked else LockState.UNLOCKED
     return write_trait(TRAIT_LOCK_DATA, LOCK_STATE_WRITE, int(state), user_id)

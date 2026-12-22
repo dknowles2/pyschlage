@@ -23,11 +23,11 @@ def sat() -> bytes:
 
 
 class FakeLock:
-    """A RecordChannel that plays a scripted lock.
+    """A RecordChannel that acts as a lock with fixed replies.
 
-    It holds the other end of the session: it derives the same key, decrypts
-    what the app sends, and encrypts its replies with the lock-to-app
-    direction, so the app's own cipher is exercised rather than mirrored.
+    It is the other end of the session. It derives the same key, decrypts
+    the records from the app, and encrypts its replies in the lock-to-app
+    direction. Thus, the test uses the real cipher of the app, not a copy.
     """
 
     def __init__(
@@ -49,9 +49,9 @@ class FakeLock:
         self._to_app = 1
 
     def replies_with(self, *payloads: Any) -> None:
-        """Queues the payloads the lock will answer calls with.
+        """Puts the payloads for the replies of the lock in a queue.
 
-        Each is wrapped in the envelope and its nested result, as the lock
+        Each payload goes in the envelope and its inner result, as the lock
         sends it.
         """
         self.queued.extend(payloads)
@@ -80,7 +80,7 @@ class FakeLock:
         if self.queued_envelopes:
             reply = self.queued_envelopes.pop(0)
         else:
-            # Every trait reply nests its payload inside the result.
+            # All trait replies put the payload inside the result.
             payload = self.queued.pop(0) if self.queued else {}
             reply = {1: 8, 2: uweave.METHOD_SET, 17: {17: payload}}
         self._replies.append(self._encrypt(cbor2.dumps(reply)))
@@ -191,8 +191,8 @@ class TestOpen:
         }
 
     async def test_opens_under_version_1(self) -> None:
-        # The nonce starts where version 2 puts its flag. Reading it as version
-        # 2 would lose a byte of it and ask for a freshly minted CAT.
+        # The nonce starts where version 2 puts its flag. If we read it as
+        # version 2, we would lose one byte of the nonce and ask for a new CAT.
         lock = FakeLock(version=1)
         sess = await opened(lock)
         assert sess.is_open
@@ -203,7 +203,7 @@ class TestOpen:
         assert cbor2.loads(lock.plaintexts[0])[16] == {0: 1, 2: CAT}
 
     async def test_accepts_hex_tokens(self) -> None:
-        # The cloud service reports both tokens as hex.
+        # The cloud service sends both tokens as hex.
         lock = FakeLock()
         sess = session.Session(lock)
         await sess.open(sat().hex(), CAT.hex())
@@ -228,8 +228,8 @@ class TestOpen:
         assert cbor2.loads(lock.plaintexts[0])[16][2] == b"minted"
 
     async def test_a_minter_may_return_hex(self) -> None:
-        # The catStar response carries the new token as hex, so that is what a
-        # minter wired to it will hand back.
+        # The catStar response has the new token as hex, so a minter that uses
+        # it returns hex.
         lock = FakeLock(random_flag=5)
 
         async def mint(value: str) -> str:
@@ -308,7 +308,7 @@ class TestCall:
         assert events == ["write", "read"] * 3
 
     async def test_a_cancelled_call_closes_the_session(self) -> None:
-        # Its reply is still owed, and the next call would take it for its own.
+        # Its reply has not arrived. The next call would read it as its own reply.
         lock = FakeLock()
         sess = await opened(lock)
         reading = asyncio.Event()
@@ -339,7 +339,7 @@ class TestCall:
             await session.Session(FakeLock()).call(b"")
 
     async def test_method_ids_are_fixed_per_operation(self) -> None:
-        # The app sends a constant per operation here, not a counter.
+        # Here the app sends one fixed value for each operation, not a counter.
         lock = FakeLock()
         sess = await opened(lock)
         await sess.set_locked(True, USER_ID)
@@ -380,9 +380,9 @@ class TestCall:
         assert cbor2.loads(lock.plaintexts[1])[2] == uweave.METHOD_2
 
     async def test_a_write_reply_nests_as_deeply_as_a_read(self) -> None:
-        # Both paths nest, so the unwrap lives in call() rather than in one of
-        # them. A write that read one level too shallow would hand its caller
-        # {17: ...} and look like an empty report.
+        # Both paths put the payload one level down, so call() gets it, not
+        # the read or the write. If a write did not go down one level, it
+        # would return {17: ...}, which looks like an empty report.
         lock = FakeLock()
         sess = await opened(lock)
         lock.replies_with({uweave.REPORT_LOCK_STATE: 1})
@@ -390,9 +390,9 @@ class TestCall:
         assert got == {uweave.REPORT_LOCK_STATE: 1}
 
     async def test_a_reply_that_does_not_nest_is_passed_through(self) -> None:
-        # Every trait reply nests its payload, so this is defensive rather
-        # than a path the lock is known to take; a result with nothing nested
-        # is handed back as it came rather than raising.
+        # All trait replies put the payload one level down, so we do not know
+        # of a lock that does this. If the result has no inner payload, it is
+        # returned unchanged, with no error.
         lock = FakeLock()
         sess = await opened(lock)
 
@@ -405,8 +405,8 @@ class TestCall:
         assert await sess.set_locked(True, USER_ID) == 95
 
     async def test_read_lock_state_digs_out_the_report(self) -> None:
-        # The lock-state reply does not nest under the result key, so this
-        # path cannot share call()'s unwrap.
+        # The lock-state reply does not put its payload under the result key.
+        # Thus, this path cannot use call() to get the payload.
         lock = FakeLock()
         sess = await opened(lock)
         report = {uweave.REPORT_LOCK_STATE: 1, uweave.REPORT_BATTERY_LEVEL: 88}
@@ -428,7 +428,7 @@ class TestCall:
         with pytest.raises(UWeaveError) as caught:
             await sess.read_lock_state()
         assert caught.value.code == 7
-        # The lock answered, so the session is still good.
+        # The lock answered, so the session is still usable.
         assert sess.is_open
 
     async def test_read_lock_state_requires_an_open_session(self) -> None:
@@ -450,8 +450,8 @@ class TestCall:
         assert caught.value.code == 12
 
     async def test_counters_advance_across_calls(self) -> None:
-        # Three calls, three distinct nonces in each direction. A repeat would
-        # mean a reused nonce, which EAX does not survive.
+        # Three calls give three different nonces in each direction. A repeat
+        # is a reused nonce, which makes EAX unsafe.
         lock = FakeLock()
         sess = await opened(lock)
         await sess.set_locked(True, USER_ID)

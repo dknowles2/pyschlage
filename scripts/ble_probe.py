@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Exercise the Bluetooth LE protocol against a real lock.
+"""Test the Bluetooth LE protocol on a real lock.
 
-This walks the protocol one stage at a time so that a failure says which
-stage broke rather than only that something did, and prints enough raw bytes
-to diagnose the stages most likely to be wrong. A BE489WB and a BE499WB2 have
-both run every stage.
+This script runs the protocol one stage at a time. If a stage fails, the
+output tells you which stage. It also prints the raw bytes that you need to
+find the cause in the stages that most often fail. A BE489WB and a BE499WB2
+have both completed all stages.
 
-Read-only by default: it reads the lock's identity, firmware, battery and
-state, and writes nothing. Locking and unlocking a real door is behind
-``--allow-state-change``, which restores the state it found.
+By default, the script does not change the lock. It reads the identity,
+firmware, battery and state of the lock, and writes nothing. To lock and
+unlock a real door, use ``--allow-state-change``. The script then sets the
+bolt back to the state that it found.
 
-It does not touch the trait that holds the access codes at all. Reading that
-trait by trying method and attribute ids added a code to two locks and deleted
-every code on one of them, so it is not something to explore against a door.
+The script does not use the access code trait. We tried method and attribute
+ids on that trait to find how to read it. This added a code to two locks and
+deleted all codes on one lock. Do not experiment with it on a door.
 
 Usage::
 
@@ -21,13 +22,13 @@ Usage::
     uv run python scripts/ble_probe.py --device-id <id> --allow-state-change
     uv run python scripts/ble_probe.py --watch-flag
 
-``--watch-flag`` is the odd one out: it polls the first handshake step and
-reports whether the lock is asking for a freshly minted CAT. It needs no
-account, no tokens and no cloud, works on a lock that is offline from WiFi,
-and authorizes nothing.
+``--watch-flag`` is different from the other modes. It runs the first
+handshake step again and again, and reports if the lock asks for a new CAT. It
+does not need an account, tokens or the cloud. It works on a lock that is not
+connected to WiFi, and it does not authorize a session.
 
-Credentials come from ``--user`` and a prompt, from ``SCHLAGE_USER`` and
-``SCHLAGE_PASSWORD``, or from ``~/.schlage``::
+The script gets credentials from ``--user`` and a prompt, from
+``SCHLAGE_USER`` and ``SCHLAGE_PASSWORD``, or from ``~/.schlage``::
 
     username=someone@example.com
     password=hunter2
@@ -62,7 +63,7 @@ from pyschlage.auth import Auth
 from pyschlage.ble import backend, crypto, framing, session, uweave
 from pyschlage.exceptions import BleSessionError
 
-# Reads that change nothing, as (label, trait, attribute).
+# Reads that do not change the lock, as (label, trait, attribute).
 _IDENTITY_READS = (
     ("manufacturer", uweave.TRAIT_LOCK_DATA, uweave.MANUFACTURER_NAME),
     ("model", uweave.TRAIT_LOCK_DATA, uweave.MODEL_NAME),
@@ -72,7 +73,7 @@ _IDENTITY_READS = (
     ("current time", uweave.TRAIT_LOCK_DATA, uweave.CURRENT_TIME),
 )
 
-# Settings reads, which go through the method a lock config group uses.
+# Setting reads, which use the method of the lock config group.
 _SETTING_READS = (
     ("beeper enabled", uweave.BEEPER_ENABLED[0]),
     ("auto-lock time", uweave.AUTO_LOCK_TIME[0]),
@@ -87,12 +88,12 @@ DEFAULT_CREDENTIALS = "~/.schlage"
 def read_credentials(path: str) -> dict[str, str]:
     """Reads ``key=value`` lines from a credentials file.
 
-    A missing or unreadable file yields nothing rather than failing, since the
-    caller can still prompt. Blank lines and ``#`` comments are skipped, keys
-    are matched case-insensitively, and only the first ``=`` splits a line, so
-    a password may contain one.
+    If the file is missing or cannot be read, this returns an empty dict and
+    does not fail, because the caller can still ask for the credentials. It
+    skips blank lines and ``#`` comments. Keys are not case-sensitive. Only
+    the first ``=`` splits a line, so a password can contain ``=``.
 
-    :param path: Where to look, ``~`` included.
+    :param path: The path of the file. ``~`` is expanded.
     :type path: str
     :rtype: dict[str, str]
     """
@@ -127,7 +128,7 @@ def read_credentials(path: str) -> dict[str, str]:
 
 @dataclass
 class Report:
-    """What each stage did, for a summary at the end."""
+    """The result of each stage, for a summary at the end."""
 
     results: list[tuple[str, str, str]] = field(default_factory=list)
 
@@ -140,10 +141,10 @@ class Report:
 
     @property
     def opened_a_session(self) -> bool:
-        """Whether anything actually spoke the protocol.
+        """Whether a device used the protocol.
 
-        A run that stops at the scan proves nothing about the protocol, and
-        said otherwise until this existed.
+        A run that stops at the scan proves nothing about the protocol.
+        Before this check, the summary said that it did.
         """
         return any(
             stage == "open a session" and outcome == "ok"
@@ -195,7 +196,7 @@ def hexdump(label: str, data: bytes) -> None:
 
 @contextmanager
 def attempt(report: Report, name: str) -> Iterator[list[str]]:
-    """Runs a stage, recording what happened instead of unwinding."""
+    """Runs a stage and records the result. An error does not stop the script."""
     stage(name)
     detail: list[str] = []
     started = time.monotonic()
@@ -216,7 +217,7 @@ def attempt(report: Report, name: str) -> Iterator[list[str]]:
 
 @asynccontextmanager
 async def cloud(user: str, password: str) -> Any:
-    """Yields an authenticated client and the transport underneath it."""
+    """Yields an authenticated client and the transport that it uses."""
     async with aiohttp.ClientSession() as http:
         transport = AiohttpTransport(Auth(user, password), http)
         yield await Schlage.from_transport(transport), transport
@@ -232,7 +233,7 @@ def describe_lock(lock: Lock) -> str:
 
 
 def cat_minter(transport: Transport, device_id: str) -> Callable[[str], Awaitable[str]]:
-    """Returns a minter that asks the catStar service for a fresh CAT."""
+    """Returns a minter that asks the catStar service for a new CAT."""
 
     async def mint(value: str) -> str:
         log(f"  lock asked for a fresh CAT; posting value={value}")
@@ -247,23 +248,22 @@ def cat_minter(transport: Transport, device_id: str) -> Callable[[str], Awaitabl
 
 
 def _normalize_address(value: str) -> str:
-    """Strips a MAC down to bare hex so formats can be compared."""
+    """Removes all characters except hex digits from a MAC, to compare formats."""
     return "".join(c for c in value.lower() if c.isalnum())
 
 
 async def scan(timeout: float) -> list[tuple[BLEDevice, Any]]:
-    """Scans without filtering, and reports everything in range.
+    """Scans with no filter, and reports all devices in range.
 
-    Filtering on the uWeave service would be the obvious thing and is wrong:
-    bleak drops any advertisement that carries no service UUIDs at all, and an
-    advertisement has only 31 bytes to spend, so a device that holds a service
-    need not name it there. The filter hides the very locks it is meant to
-    find.
+    Do not filter on the uWeave service. bleak discards all advertisements
+    that have no service UUIDs. An advertisement has only 31 bytes, so a
+    device with a service does not always put its UUID there. The filter
+    hides the locks that it is for.
     """
     log(f"  scanning {timeout}s, unfiltered")
     found = await BleakScanner.discover(timeout=timeout, return_adv=True)
-    # bleak reports 127 when a platform gives it no RSSI, which would sort to
-    # the top as though it were the closest thing in the room.
+    # bleak reports 127 when the platform gives no RSSI. Without this, that
+    # device would sort first, as if it were the nearest device.
     pairs = sorted(
         found.values(),
         key=lambda pair: -200 if pair[1].rssi == 127 else pair[1].rssi,
@@ -293,24 +293,24 @@ async def scan(timeout: float) -> list[tuple[BLEDevice, Any]]:
 
 
 ALLEGION_COMPANY_ID = 0x013B
-"""Company id the locks advertise their manufacturer data under."""
+"""Company id of the manufacturer data that the locks advertise."""
 
-# The manufacturer data, once the company id is stripped. These offsets hold
-# for advertisement version 1; a later version packs the same information into
-# TLV blocks from offset 3 on, and the app dispatches on the version byte
-# before reading any of it. Version 1's flat bytes happen to parse as a TLV
-# chain as well, so the version check is what keeps that misreading out.
+# The manufacturer data, after the company id is removed. These offsets are
+# for advertisement version 1. A later version puts the same data in TLV
+# blocks from offset 3. The app reads the version byte first, and then reads
+# the data in the correct format. The flat bytes of version 1 can also be
+# read as a TLV chain. The version check prevents this error.
 #
-# Offsets 5 and 6 and the bytes after the MAC are read nowhere in the app.
-# Across four scans of one lock the pair at 5-6 went 00:49, 00:49, 00:49,
-# 00:4a and another lock's went 00:04, 00:05, 00:05, so they look like a
-# slow counter -- which is an observation, not a meaning, and nothing here
-# depends on it. The MAC is the only field that held still.
+# The app does not read offsets 5 and 6 or the bytes after the MAC. In four
+# scans of one lock, offsets 5-6 were 00:49, 00:49, 00:49, 00:4a. On a
+# different lock they were 00:04, 00:05, 00:05. They possibly are a slow
+# counter. We only saw this, and this script does not use it. Only the MAC
+# did not change.
 _ADVERTISEMENT_VERSION = 0
 _ADVERTISEMENT_PLATFORM = slice(1, 3)
 _ADVERTISEMENT_COMMISSIONING = 3
 _ADVERTISEMENT_SECURITY_VERSION = 4
-# The scanner reads the MAC at this offset whatever the version says.
+# The scanner reads the MAC at this offset for all versions.
 _ADVERTISEMENT_MAC = slice(7, 13)
 
 _FLAT_ADVERTISEMENT_VERSION = 1
@@ -321,8 +321,8 @@ COMMISSIONING_STATES = {
     3: "unconnected",
 }
 
-# Platforms that are locks. The app's enum carries many more Allegion
-# products; these are the ones that matter here.
+# Platforms that are locks. The enum of the app has many more Allegion
+# products. This script needs only these.
 LOCK_PLATFORMS = {
     b"\x00\x08": "Leopard",
     b"\x00\x09": "Denali",
@@ -337,7 +337,7 @@ LOCK_PLATFORMS = {
 
 
 def allegion_payload(adv: Any) -> bytes | None:
-    """Returns a lock's manufacturer data, if it has any."""
+    """Returns the manufacturer data of a lock, if it has any."""
     payload = (adv.manufacturer_data or {}).get(ALLEGION_COMPANY_ID)
     if payload is None or len(payload) <= _ADVERTISEMENT_MAC.stop - 1:
         return None
@@ -345,25 +345,26 @@ def allegion_payload(adv: Any) -> bytes | None:
 
 
 def advertised_mac(adv: Any) -> bytes | None:
-    """Returns the MAC a lock advertises, if its payload looks like one.
+    """Returns the MAC that a lock advertises, if its payload has one.
 
-    The locks put their MAC at a fixed offset in the manufacturer data, and it
-    is the only identifier that survives macOS, where Core Bluetooth reports
-    its own handles instead of addresses. The app reads it by slicing the raw
-    advertisement at absolute positions, which only lands on it because
-    everything ahead is fixed-length; going through the manufacturer data by
-    company id is the same bytes, found more robustly.
+    The locks put their MAC at a fixed offset in the manufacturer data. It is
+    the only identifier that works on macOS, where Core Bluetooth reports its
+    own handles and not addresses. The app reads the MAC at fixed positions
+    in the raw advertisement. This works only because all data before it has
+    a fixed length. To find the manufacturer data by company id gives the
+    same bytes, and is more reliable.
     """
     payload = allegion_payload(adv)
     return None if payload is None else payload[_ADVERTISEMENT_MAC]
 
 
 def describe_advertisement(adv: Any) -> str | None:
-    """Describes what a lock says about itself before anything connects.
+    """Describes what a lock advertises about itself before a connection.
 
-    Only the flat version-1 layout is decoded. A later version carries the
-    same fields as TLV blocks, and since version 1's bytes also parse as a
-    TLV chain, reading one as the other would produce confident nonsense.
+    This decodes only the flat layout of version 1. A later version has the
+    same fields in TLV blocks. The bytes of version 1 can also be read as a
+    TLV chain, so a read in the wrong format gives incorrect values with no
+    error.
     """
     payload = allegion_payload(adv)
     if payload is None:
@@ -381,7 +382,7 @@ def describe_advertisement(adv: Any) -> str | None:
 
 
 def describe_candidates(pairs: list[tuple[BLEDevice, Any]]) -> None:
-    """Lists what looks like a lock, and which MAC each one claims."""
+    """Lists the devices that look like locks, and the MAC of each one."""
     candidates = [
         (device, adv)
         for device, adv in pairs
@@ -402,7 +403,7 @@ def describe_candidates(pairs: list[tuple[BLEDevice, Any]]) -> None:
 
 
 async def find_device(lock: Lock, timeout: float, address: str | None) -> BLEDevice:
-    """Finds the lock, or explains what was in range instead."""
+    """Finds the lock. If it is not found, shows the devices that are in range."""
     if address:
         log(f"  looking for {address} directly")
         device = await BleakScanner.find_device_by_address(address, timeout=timeout)
@@ -442,7 +443,7 @@ HANDSHAKE_VARIANTS = ("fragmented", "single", "raw", "unwrapped")
 
 
 async def describe_connection(client: BleakClient) -> None:
-    """Reports what the link looks like before anything is written."""
+    """Reports the state of the connection before the script writes to it."""
     log(f"  MTU: {client.mtu_size} bytes")
     chars = [c.uuid.lower() for s in client.services for c in s.characteristics]
     for name, uuid in (("RxData", backend.RX_DATA), ("TxData", backend.TX_DATA)):
@@ -461,7 +462,7 @@ MATCHED = "matched"
 async def connect_with_retries(
     device: BLEDevice, attempts: int, timeout: float
 ) -> BleakClient:
-    """Connects, retrying, since a distant lock often refuses the first try."""
+    """Connects, with retries, because a distant lock often refuses the first try."""
     for attempt in range(1, attempts + 1):
         client = BleakClient(device, timeout=timeout)
         try:
@@ -477,12 +478,12 @@ async def connect_with_retries(
 async def try_handshake(
     device: BLEDevice, sat: bytes, timeout: float, variant: str, attempts: int
 ) -> str:
-    """Runs handshake steps 1 and 2 one way, and says what came back.
+    """Runs handshake steps 1 and 2 in one way, and reports the result.
 
     Returns one of :data:`NO_CONNECTION`, :data:`NO_REPLY`,
-    :data:`WRONG_TAG` or :data:`MATCHED`, because those mean entirely
-    different things: only the last two say anything about the protocol, and
-    the first says nothing at all.
+    :data:`WRONG_TAG` or :data:`MATCHED`. These results mean very different
+    things. Only the last two tell us about the protocol. The first tells us
+    nothing.
     """
     log(f"  variant: {variant}")
     try:
@@ -539,9 +540,9 @@ async def try_handshake(
             log("    answered, but not with the expected tag")
             return WRONG_TAG
         finally:
-            # The lock drops the link when it rejects a session, and
-            # unsubscribing then raises. Letting that through would replace
-            # the finding with a complaint about service discovery.
+            # A lock that rejects a session disconnects, and then unsubscribe
+            # raises an error. If we let that error through, it would replace
+            # the real result with an error about service discovery.
             with suppress(Exception):
                 await channel.stop()
     finally:
@@ -552,13 +553,14 @@ async def try_handshake(
 async def mint_cat_without_a_lock(
     report: Report, lock: Lock, transport: Transport
 ) -> None:
-    """Tests the catStar call with no lock involved.
+    """Tests the catStar call without a lock.
 
-    The value the service wants contains the lock's nonce, and without a lock
-    there is none, so this sends a fabricated one. That still answers the
-    whole cloud-side question -- the request shape, the alternate host, the
-    authentication and the response parsing -- and leaves only whether a lock
-    accepts the result, which needs a lock that asks.
+    The service needs a value that contains the nonce of the lock. Without a
+    lock there is no nonce, so this function sends a nonce that it makes. This
+    still tests all of the cloud side: the request format, the different
+    host, the authentication and the response parsing. It does not test if a
+    lock accepts the result. For that, you need a lock that asks for a new
+    CAT.
     """
     stage("mint a fresh CAT from catStar, with a fabricated nonce")
     fabricated = secrets.token_bytes(crypto.RANDOM_LEN)
@@ -594,18 +596,18 @@ async def try_minted_cat(
     timeout: float,
     attempts: int,
 ) -> None:
-    """Tests the fresh-CAT branch as far as a lock that never asks allows.
+    """Tests as much of the new-CAT path as possible, with a lock that does
+    not ask for a new CAT.
 
-    The lock decides whether a fresh CAT is needed, by setting a byte in its
-    reply to the connection request, and both locks here have left it clear
-    every time. So the branch splits into one half that can be tested and one
-    that cannot: the catStar call is a cloud request, answerable now, while
-    whether a lock accepts a CAT minted against a challenge it never issued
-    needs a lock that asks.
+    The lock sets a byte in its reply to the connection request when it needs
+    a new CAT. Both of our locks always set this byte to zero. Thus, we can
+    test only one half of the path. The catStar call is a cloud request, so we
+    can test it now. To find if a lock accepts a CAT made for a challenge that
+    it did not send, we need a lock that asks.
 
-    This reports against whichever point it actually reached. An earlier
-    version attributed every failure to the lock refusing a minted CAT, which
-    was wrong whenever it had not got far enough to offer one.
+    This function reports the last step that it reached. An earlier version
+    reported each failure as a lock that refused a new CAT. That was wrong
+    when the script did not get as far as sending one.
     """
     name = "mint a fresh CAT from catStar"
     stage(name)
@@ -709,10 +711,11 @@ async def find_handshake_variant(
     only: str | None,
     attempts: int,
 ) -> str | None:
-    """Tries each way of writing step 2 until the lock answers.
+    """Tries each way to write step 2 until the lock answers.
 
-    A variant that could not connect has said nothing about the protocol, so
-    it is reported as such rather than as a failed framing.
+    If a variant could not connect, it tells us nothing about the protocol.
+    Thus, the report says that it did not connect, not that the framing
+    failed.
     """
     variants = (only,) if only else HANDSHAKE_VARIANTS
     outcomes = {}
@@ -755,7 +758,7 @@ async def run_session_stages(
     user_id: str,
     mint: Callable[[str], Awaitable[str]],
 ) -> None:
-    """Opens a session and runs everything that needs one."""
+    """Opens a session and runs all stages that need one."""
     with attempt(report, "open a session") as detail:
         client = BleakClient(device)
         await client.__aenter__()
@@ -809,9 +812,8 @@ async def run_session_stages(
                 f"door_state={refreshed.door_state}"
             )
 
-            # The radio and the cloud should agree about the bolt. If they do
-            # not, one of the two readings is wrong, and the report above is
-            # the evidence for which.
+            # Bluetooth and the cloud must report the same bolt state. If they
+            # do not, one value is wrong. The report above shows which.
             if lock.is_locked is None:
                 log("  the cloud has no lock state to compare against")
             elif lock.is_locked == refreshed.is_locked:
@@ -841,11 +843,11 @@ async def run_session_stages(
             moved = await ble.set_locked(lock, target)
             log(f"  the write's own reply says is_locked={moved.is_locked}")
 
-            # Re-reading catches a write that was accepted but did not take,
-            # or a bolt still moving. It cannot catch an inverted state
-            # mapping: an implementation that writes and reads the same wrong
-            # way round reads back exactly what it meant to. Only the bolt
-            # settles that, which is why this says to go and look.
+            # A second read finds a write that the lock accepted but did not
+            # do, or a bolt that is still moving. It cannot find an inverted
+            # state mapping. If the code writes and reads with the same wrong
+            # mapping, the read gives the expected value. Only the bolt shows
+            # the real state. That is why the script tells you to look at it.
             confirmed = await ble.get_state(moved)
             log(f"  a fresh read says is_locked={confirmed.is_locked}")
             if confirmed.is_locked is not target:
@@ -866,11 +868,11 @@ async def run_session_stages(
                 detail.append(f"is_locked={restored.is_locked}")
 
         with attempt(report, "write a setting and put it back") as detail:
-            # The beeper is the least consequential setting to change. The
-            # read-back proves the write landed rather than was merely
-            # accepted, and has the same blind spot as the bolt: a
-            # consistently inverted int-boolean round-trips cleanly. Checking
-            # the phone app agrees is the equivalent of looking at the bolt.
+            # The beeper is the setting with the smallest effect. The second
+            # read proves that the lock did the write, not only accepted it.
+            # But it has the same problem as the bolt: an int-boolean that is
+            # inverted in both directions reads back correctly. To check it,
+            # look at the setting in the phone app, as you look at the bolt.
             before = await sess.read_trait(
                 uweave.TRAIT_LOCK_CONFIG, uweave.BEEPER_ENABLED[0], uweave.METHOD_2
             )
@@ -902,13 +904,14 @@ async def run_session_stages(
 
 
 async def read_connection_flag(device: BLEDevice, timeout: float, attempts: int) -> int:
-    """Runs handshake step 1 alone and returns the lock's random-value flag.
+    """Runs only handshake step 1 and returns the random-value flag of the
+    lock.
 
-    Step 1 needs nothing but a random nonce: no SAT, no CAT, no account. That
-    matters for watching the flag, because it means this works on a lock that
-    is offline from WiFi, which is the window right after a battery change,
-    and it never authorizes a session, so it does not spend the connection a
-    lock will not always grant again afterwards.
+    Step 1 needs only a random nonce. It does not need a SAT, a CAT or an
+    account. This is important for the flag, for two reasons. It works on a
+    lock that is not connected to WiFi, as occurs immediately after a battery
+    change. Also, it does not authorize a session, so the lock still accepts
+    the next connection.
     """
     client = await connect_with_retries(device, attempts, timeout)
     try:
@@ -931,11 +934,12 @@ async def read_connection_flag(device: BLEDevice, timeout: float, attempts: int)
 
 
 async def find_any_lock(timeout: float, address: str | None) -> BLEDevice:
-    """Finds a lock without consulting the cloud, by its Allegion payload.
+    """Finds a lock by its Allegion payload, without the cloud.
 
-    :func:`find_device` matches an advertisement against a known lock, which
-    needs the account. Watching the flag deliberately does not, so this picks
-    out Allegion advertisements instead and insists on exactly one.
+    :func:`find_device` compares an advertisement with a known lock, which
+    needs the account. The flag watch intentionally does not use the account.
+    Thus, this function finds Allegion advertisements, and there must be only
+    one.
     """
     if address:
         device = await BleakScanner.find_device_by_address(address, timeout=timeout)
@@ -963,14 +967,14 @@ async def find_any_lock(timeout: float, address: str | None) -> BLEDevice:
 
 
 async def watch_flag(args: argparse.Namespace) -> int:
-    """Polls handshake step 1 and reports every flag value a lock gives.
+    """Runs handshake step 1 again and again, and reports each flag value.
 
-    This is the whole experiment for "when does a lock ask for a fresh CAT?".
-    The flag is the lock's own state, settled before the app has sent more
-    than its nonce, so there is nothing to send that provokes it; all that can
-    be done is to watch, across whatever the lock goes through. Repeated polls
-    beat a single run because a value that appears only briefly -- during a
-    reboot, say -- is one a single run would miss.
+    This is the full test for the question "when does a lock ask for a new
+    CAT?". The lock sets the flag before the app sends more than its nonce.
+    Thus, we cannot send a request that causes it. We can only watch the flag
+    while the lock does different things. Many polls are better than one run,
+    because one run can miss a value that occurs for a short time, for
+    example during a reboot.
     """
     stage("watch the connection response's random-value flag")
     log("  step 1 only: nothing is authorized and no door moves")
@@ -981,8 +985,8 @@ async def watch_flag(args: argparse.Namespace) -> int:
             polls += 1
             stamp = time.strftime("%H:%M:%S")
             try:
-                # Re-resolved every poll: a lock that has rebooted is a new
-                # device as far as the scanner is concerned.
+                # Find the device again on each poll. After a reboot, the
+                # scanner sees the lock as a new device.
                 device = await find_any_lock(args.scan_timeout, args.address)
                 flag = await read_connection_flag(
                     device, args.timeout, args.connect_attempts
@@ -1122,12 +1126,12 @@ async def main() -> int:
     log(f"platform: {sys.platform}")
 
     if args.watch_flag:
-        # Deliberately ahead of the credentials: this mode never reaches the
-        # cloud, and prompting for a password it will not use would be a lie
-        # about what it does.
+        # This is intentionally before the credentials. This mode does not
+        # use the cloud. If it asked for a password that it does not use, it
+        # would give a false idea of what it does.
         return await watch_flag(args)
 
-    # Explicit beats the environment, which beats the file, which beats asking.
+    # Order: command-line options, then the environment, then the file, then a prompt.
     stored = read_credentials(args.credentials)
     if stored:
         log(f"  read credentials from {Path(args.credentials).expanduser()}")
@@ -1181,15 +1185,15 @@ async def main() -> int:
         with attempt(report, "parse the SAT macaroon") as detail:
             macaroon = crypto.Macaroon.decode(sat_bytes)
             log(f"  caveats: {macaroon.caveats}")
-            # The tag is the secret every session key derives from, and this
-            # output gets pasted into bug reports, so it is never printed.
+            # All session keys come from the tag, so it is secret. People paste
+            # this output into bug reports, so we never print the tag.
             log(f"  tag: {len(macaroon.tag)} bytes, not shown")
 
-            # The decisive check, and the one that needs no radio: the SAT is
-            # one CBOR byte string whose contents are the macaroon, so
-            # re-encoding an untouched macaroon has to reproduce those bytes
-            # exactly. If it does not, the encoding is wrong and the handshake
-            # cannot work.
+            # This is the most important check, and it needs no Bluetooth.
+            # The SAT is one CBOR byte string that contains the macaroon. If
+            # we encode the macaroon again with no changes, we must get the
+            # same bytes. If we do not, the encoding is wrong and the
+            # handshake cannot work.
             inner = cbor2.loads(sat_bytes)
             reencoded = macaroon.encode()
             matches = reencoded == inner
@@ -1258,10 +1262,9 @@ async def main() -> int:
             report.summarize()
             return 1
 
-        # Before the session stages, not after: a lock does not always grant
-        # a fresh connection straight after one has been authorized, and a
-        # refusal there looks like a CAT problem while being nothing of the
-        # kind.
+        # Do this before the session stages, not after. A lock does not
+        # always accept a new connection immediately after an authorized
+        # session. That refusal looks like a CAT problem, but it is not.
         if args.mint_cat:
             await try_minted_cat(
                 report,

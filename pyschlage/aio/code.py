@@ -20,8 +20,8 @@ from .notification import Notification
 class NewAccessCode:
     """An access code to be added to a lock.
 
-    This is distinct from :class:`AccessCode`, which is a snapshot of a code
-    the lock already has.
+    This is different from :class:`AccessCode`, which is a snapshot of a code
+    that the lock already has.
     """
 
     name: str = ""
@@ -30,15 +30,15 @@ class NewAccessCode:
     code: str = ""
     """The access code.
 
-    Must be a string of ``4`` to ``8`` digits. Leading zeros are significant
-    and must be included, since the code's length is sent to the lock along
-    with the code itself.
+    Must be a string of ``4`` to ``8`` digits. Include leading zeros. The
+    library sends the length of the code to the lock with the code, so leading
+    zeros change the code.
     """
 
     schedule: MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None = (
         None
     )
-    """Optional schedule at which the code is enabled."""
+    """Optional schedule for when the code is enabled."""
 
     notify_on_use: bool = False
     """Whether to notify the user's phone app when the code is used."""
@@ -64,19 +64,20 @@ class NewAccessCode:
 class AccessCode:
     """An access code for a lock.
 
-    This is a frozen snapshot of the code as it was last fetched; its schedule
-    is an ordinary object, so treat it as read-only. Build a modified copy with :func:`dataclasses.replace` and commit it with
-    :meth:`pyschlage.aio.Schlage.update_access_code`.
+    This is a frozen snapshot of the code when it was last fetched. Its
+    schedule is a usual object that you can change. Do not change it. To
+    change the code, make a copy with :func:`dataclasses.replace` and save it
+    with :meth:`pyschlage.aio.Schlage.update_access_code`.
     """
 
     access_code_id: str
     """Unique identifier for the access code."""
 
     device_id: str
-    """Unique identifier for the device the access code is associated with."""
+    """Unique identifier for the device that has the access code."""
 
     device_type: str
-    """The device type of the lock the access code is associated with."""
+    """The device type of the lock that has the access code."""
 
     name: str = ""
     """User-specified name for the access code."""
@@ -84,15 +85,15 @@ class AccessCode:
     code: str = ""
     """The access code.
 
-    Must be a string of ``4`` to ``8`` digits. Leading zeros are significant
-    and must be included, since the code's length is sent to the lock along
-    with the code itself.
+    Must be a string of ``4`` to ``8`` digits. Include leading zeros. The
+    library sends the length of the code to the lock with the code, so leading
+    zeros change the code.
     """
 
     schedule: MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None = (
         None
     )
-    """Optional schedule at which the code is enabled."""
+    """Optional schedule for when the code is enabled."""
 
     notify_on_use: bool = False
     """Whether to notify the user's phone app when the code is used."""

@@ -21,26 +21,26 @@ class Notification:
     """Unique identifier for the notification."""
 
     user_id: str | None = None
-    """Unique identifier for the user this notification is scoped to."""
+    """Unique identifier for the user that this notification is for."""
 
     device_id: str | None = None
-    """Unique identifier for the device this notification is scoped to."""
+    """Unique identifier for the device that this notification is for."""
 
     device_type: str | None = None
-    """The device type of the device this notification is scoped to."""
+    """The device type of the device that this notification is for."""
 
     notification_type: str = UNKNOWN
-    """The kind of event this notification fires for.
+    """The type of event that sends this notification.
 
-    See :data:`pyschlage.notification.ON_UNLOCK_ACTION` and its neighbours for
-    the known values.
+    See :data:`pyschlage.notification.ON_UNLOCK_ACTION` and the constants near
+    it for the known values.
     """
 
     active: bool = False
     """Whether the notification is currently enabled."""
 
     filter_value: str | None = None
-    """Optional value used to further scope which events trigger the notification."""
+    """Optional value that limits which events send the notification."""
 
     created_at: datetime | None = None
     """The UTC time at which the notification was created."""

@@ -64,9 +64,9 @@ _ACCESS_CODE_LIMIT_BY_DEVICE_TYPE: dict[DeviceType, int] = {
     DeviceType.SCHLAGE_SELENE_SECURE: 250,
 }
 
-# How the states reported in the lockState attribute map onto the two
-# booleans a lock exposes. A lock reporting anything else is treated as
-# unavailable rather than guessed at.
+# How the states in the lockState attribute map to the two booleans of a
+# lock. If a lock reports a different state, we do not guess. We treat the
+# lock as unavailable.
 _LOCKED_STATES = (LockState.LOCKED, LockState.DEADLOCKED)
 _UNLOCKED_STATES = (LockState.UNLOCKED, LockState.PASSAGE_MODE)
 _JAMMED_STATES = (LockState.JAMMED, LockState.MOTOR_JAMMED)
@@ -83,9 +83,9 @@ class LockStateMetadata:
     """The UUID of the actor that changed the lock state."""
 
     name: str | None = None
-    """Human readable name of the access code that changed the lock state.
+    """Name of the access code that changed the lock state.
 
-    If the lock state was not changed by an access code, this will be None.
+    If an access code did not change the lock state, this is None.
     """
 
     @classmethod
@@ -132,8 +132,8 @@ class SupportedFeatures:
         )
 
 
-# Keys of a lock's raw JSON that are safe to report in diagnostics. Everything
-# else is redacted.
+# Keys of the raw JSON of a lock that are safe to show in diagnostics. All
+# other keys are redacted.
 _DIAGNOSTICS_ALLOWED = [
     "attributes.accessCodeLength",
     "attributes.actAlarmBuzzerEnabled",
@@ -193,12 +193,12 @@ _DIAGNOSTICS_ALLOWED = [
 
 
 def lock_state_booleans(lock_state: int | None) -> tuple[bool | None, bool | None]:
-    """Maps a reported :class:`pyschlage.device.LockState` onto two booleans.
+    """Maps a reported :class:`pyschlage.device.LockState` to two booleans.
 
-    A lock reporting a state outside the documented set is treated as
-    unavailable rather than guessed at, which is what the pair of Nones means.
+    If a lock reports a state that is not in the known set, we do not guess.
+    We return two Nones, which means that the lock is unavailable.
 
-    :param lock_state: The state the lock reported, if any.
+    :param lock_state: The state that the lock reported, if any.
     :type lock_state: int or None
     :return: Whether the lock is locked, and whether it is jammed.
     :rtype: tuple[bool or None, bool or None]
@@ -210,7 +210,7 @@ def lock_state_booleans(lock_state: int | None) -> tuple[bool | None, bool | Non
 
 
 def lock_diagnostics(json: dict[str, Any]) -> dict[Any, Any]:
-    """Returns a redacted copy of a lock's raw JSON, for diagnostics purposes.
+    """Returns a redacted copy of the raw JSON of a lock, for diagnostics.
 
     :meta private:
     """
@@ -218,11 +218,11 @@ def lock_diagnostics(json: dict[str, Any]) -> dict[Any, Any]:
 
 
 class LockFields(TypedDict):
-    """The fields of a lock parsed out of its JSON representation.
+    """The fields of a lock, read from its JSON representation.
 
-    Splatting this into a model's constructor is checked, so a model that
-    consumes :func:`lock_fields` has to accept exactly these fields with these
-    types.
+    The type checker checks ``**fields`` when it is given to a model
+    constructor. Thus, a model that uses :func:`lock_fields` must accept
+    these fields with these types, and no others.
 
     :meta private:
     """
@@ -265,15 +265,16 @@ _E = TypeVar("_E", bound=IntEnum)
 
 
 def _enum_or_none(enum: type[_E], value: int | None) -> _E | None:
-    """Returns the enum member for a reported value, or None if absent."""
+    """Returns the enum member for a reported value, or None if there is none."""
     return None if value is None else enum(value)
 
 
 def lock_fields(json: payload.LockJson) -> LockFields:
-    """Maps a lock's JSON representation onto :class:`Lock`'s field names.
+    """Maps the JSON representation of a lock to the field names of
+    :class:`Lock`.
 
-    Every read of the cloud service's lock JSON happens here, so that other
-    model layers can reuse the mapping rather than growing a second copy of it.
+    All lock JSON from the cloud service is read here. Thus, the sync and
+    async models use the same mapping, and there is no second copy.
 
     :meta private:
     """
@@ -335,11 +336,11 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "operating_mode": _enum_or_none(OperatingMode, attributes.get("opMode")),
         "supported_features": supported_features,
         "_cat": json.get("CAT", ""),
-        # The app reads the BLE session tokens out of the attributes map, while
-        # the same document also carries them at the top level. Prefer the
-        # app's source and fall back to the other. CAT above keeps its
-        # top-level read: the bridge command path depends on it, and nothing
-        # has shown the two copies to disagree.
+        # The app reads the BLE session tokens from the attributes map. The
+        # same document also has them at the top level. Use the attributes
+        # map first, as the app does, and then the top level. The CAT above
+        # is still read from the top level, because bridge commands use it.
+        # We have not seen the two copies have different values.
         "_sat": attributes.get("SAT", json.get("SAT", "")),
         "users": users,
     }
@@ -348,7 +349,7 @@ def lock_fields(json: payload.LockJson) -> LockFields:
 def determine_last_changed_by(
     metadata: LockStateMetadata | None, users: dict[str, User]
 ) -> str | None:
-    """Determines the last entity or user that changed a lock's state.
+    """Finds the last entity or user that changed the state of a lock.
 
     :meta private:
     """
@@ -361,7 +362,7 @@ def determine_last_changed_by(
 
     match metadata.action_type:
         case "deepQuery":
-            # The service polling the lock, not anybody changing it.
+            # The service read the lock. Nobody changed it.
             return None
         case "thumbTurn":
             return "thumbturn"
@@ -379,7 +380,7 @@ def determine_last_changed_by(
 class LockStateChange(TypedDict, total=False):
     """The fields of a lock that a ``changelockstate`` reply reports.
 
-    Only the keys the reply actually carried are present.
+    Only the keys that were in the reply are present.
 
     :meta private:
     """
@@ -393,13 +394,14 @@ class LockStateChange(TypedDict, total=False):
 def lock_state_change_fields(resp_json: Any) -> LockStateChange:
     """Reads the reply to a ``changelockstate`` command.
 
-    Bridge-attached locks are operated by a command rather than by writing an
-    attribute, and the reply reports the lock's state afterwards. Whatever it
-    reports is returned, keyed by field name, for the caller to apply.
+    To operate a lock that is connected through a bridge, you send a command.
+    You do not write an attribute. The reply gives the new state of the lock.
+    This function returns the reported values, keyed by field name. The caller
+    applies them.
 
     :meta private:
-    :raise pyschlage.exceptions.UnknownError: When the reply carries no result,
-        which is how the service reports that the lock did not change.
+    :raise pyschlage.exceptions.UnknownError: When the reply has no result.
+        The service does this when the lock did not change.
     """
     result = resp_json.get("result") if isinstance(resp_json, dict) else None
     if not isinstance(result, dict):
@@ -431,9 +433,9 @@ def preserve_lock_state_metadata(
 ) -> LockStateMetadata | None:
     """Returns the metadata to keep when a lock is refreshed.
 
-    A ``deepQuery`` is the service polling the lock, not anybody changing it,
-    so it would otherwise erase the record of who last did. The previous
-    metadata is kept instead whenever there is one.
+    A ``deepQuery`` is a read of the lock by the service. Nobody changed the
+    lock. If we used this metadata, we would lose the record of who last
+    changed the lock. Thus, if there is previous metadata, we keep it.
 
     :meta private:
     """
@@ -447,7 +449,7 @@ def preserve_lock_state_metadata(
 
 
 def auto_lock_times_for(device_type: str) -> tuple[int, ...]:
-    """Returns the auto-lock delays a lock of the given type supports.
+    """Returns the auto-lock delays that a lock of the given type supports.
 
     :meta private:
     """
@@ -458,7 +460,7 @@ def auto_lock_times_for(device_type: str) -> tuple[int, ...]:
 
 
 def access_code_limit(device_type: str, max_user_codes: int | None) -> int:
-    """Returns how many access codes to ask the service for.
+    """Returns the number of access codes to request from the service.
 
     :meta private:
     """
@@ -471,7 +473,7 @@ def access_code_limit(device_type: str, max_user_codes: int | None) -> int:
 
 
 def is_keypad_disabled(logs: list[LockLog]) -> bool:
-    """Returns whether the newest of the given logs reports a disabled keypad.
+    """Returns whether the newest log in the list reports a disabled keypad.
 
     :meta private:
     """
@@ -503,21 +505,21 @@ class Lock(Device):
     battery_voltage: int | None = None
     """The no-load battery voltage of the lock, in millivolts.
 
-    This is the reading taken with the motor idle, from the lock's reported
-    diagnostics. It is None if the lock does not report it.
+    The lock measures this value when the motor is stopped, and sends it in
+    its diagnostics. It is None if the lock does not send it.
     """
 
     is_locked: bool | None = False
     """Whether the device is currently locked or None if lock is unavailable.
 
-    Locks that support deadlocking report True while deadlocked. Locks in
-    passage mode report False.
+    A lock that supports deadlocking reports True when it is deadlocked. A
+    lock in passage mode reports False.
     """
 
     is_jammed: bool | None = False
-    """Whether the lock has identified itself as jammed.
+    """Whether the lock reports that it is jammed.
 
-    This is True for both a jammed bolt and a jammed motor. Returns None if
+    This is True for a jammed bolt and for a jammed motor. It is None if the
     lock is unavailable.
     """
 
@@ -528,7 +530,7 @@ class Lock(Device):
     """Whether the keypress beep is enabled."""
 
     lock_and_leave_enabled: bool = False
-    """Whether lock-and-leave (a.k.a. "1-Touch Locking) feature is enabled."""
+    """Whether lock-and-leave (also called "1-Touch Locking") is enabled."""
 
     auto_lock_time: int = 0
     """Time (in seconds) after which the lock will automatically lock itself."""
@@ -552,12 +554,12 @@ class Lock(Device):
     """The MAC address for the lock or None if lock is unavailable."""
 
     device_uid: str | None = None
-    """The address of the lock's Bluetooth radio, as bare hex.
+    """The address of the Bluetooth radio of the lock, as hex digits only.
 
-    Reported only by locks whose Bluetooth address differs from
-    :attr:`mac_address`, which is the Encode Plus family; an Encode reports no
-    ``deviceUid`` at all. Where both are present, this is the one a Bluetooth
-    scan sees, and it comes without the separators :attr:`mac_address` has.
+    Only locks with a Bluetooth address different from :attr:`mac_address`
+    report this. These are the Encode Plus family. An Encode does not report
+    ``deviceUid``. If a lock reports both, a Bluetooth scan sees this address.
+    It does not have the separators that :attr:`mac_address` has.
     """
 
     serial_number: str | None = None
@@ -567,25 +569,24 @@ class Lock(Device):
     """The manufacturer name reported by the lock."""
 
     access_code_length: int | None = None
-    """The number of digits in this lock's access codes, or None if unreported.
+    """The number of digits in the access codes of this lock, or None.
 
-    Non-positive sentinel values reported by the cloud API (``0`` and ``-1``)
-    are mapped to ``None``. The cloud attribute may be unreported (``None``)
-    even when the lock has a configured code length: a BE489WB and a BE499WB2
-    both report ``0`` to the cloud while answering 4 to the same question asked
-    over Bluetooth, which is the read the Schlage app itself trusts. See
-    :attr:`supported_features` (``variable_length_access_codes``) to check
-    whether the lock accepts variable-length (4 to 8 digit) codes.
+    The cloud API sends ``0`` or ``-1`` when it has no value. These values
+    become ``None``. The value can be ``None`` when the lock has a set code
+    length. A BE489WB and a BE499WB2 both report ``0`` to the cloud, but
+    report 4 over Bluetooth. The Schlage app uses the Bluetooth value. To
+    find if the lock accepts codes of 4 to 8 digits, see
+    :attr:`supported_features` (``variable_length_access_codes``).
     """
 
     max_user_codes: int | None = None
     """The maximum number of access codes this lock can store."""
 
     battery_low_state: BatteryState | None = None
-    """The coarse battery state reported by the lock.
+    """The general battery state that the lock reports.
 
-    This is independent of :attr:`battery_level`; locks may report a low
-    battery before the level drops appreciably.
+    This is not related to :attr:`battery_level`. A lock can report a low
+    battery before the level decreases much.
     """
 
     door_state: DoorState | None = None
@@ -595,13 +596,13 @@ class Lock(Device):
     """
 
     alarm_mode: AlarmMode | None = None
-    """The event the lock's built-in alarm triggers on."""
+    """The event that starts the built-in alarm of the lock."""
 
     alarm_sensitivity: int | None = None
-    """The sensitivity of the lock's built-in alarm."""
+    """The sensitivity of the built-in alarm of the lock."""
 
     operating_mode: OperatingMode | None = None
-    """Which protocol stack the lock is operating under."""
+    """The protocol that the lock uses."""
 
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
@@ -644,8 +645,7 @@ class Lock(Device):
         """Refreshes the Lock state.
 
         :param include_access_codes: Whether to also refresh access codes.
-            If False and access codes were previously fetched, they will be
-            preserved from the last refresh.
+            If False, access codes from a previous fetch are kept.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
@@ -702,9 +702,9 @@ class Lock(Device):
         self,
         logs: list[LockLog] | None = None,
     ) -> str | None:
-        """Determines the last entity or user that changed the lock state.
+        """Finds the last entity or user that changed the lock state.
 
-        :param logs: Unused. Kept for legacy reasons.
+        :param logs: Not used. Kept for compatibility.
         :rtype: str | None
         """
         _ = logs  # For pylint
@@ -760,12 +760,12 @@ class Lock(Device):
         if not self._auth:
             raise NotAuthenticatedError
 
-        # Access Codes can be configured to notify the user on use via the app.
-        # To make this work, a Notification must also be added, with its ID set
-        # to "{user_id}_{access_code_id}". If notifications are disabled for
-        # the access code, the Notification's |active| attribute is set to
-        # False. In some cases, there may also just not be a Notification
-        # added if notifications are disabled.
+        # You can set an access code to send a notification to the app when
+        # it is used. For this, a Notification must also exist, with the ID
+        # "{user_id}_{access_code_id}". If notifications are disabled for the
+        # access code, the |active| attribute of the Notification is False.
+        # Sometimes, when notifications are disabled, there is no
+        # Notification.
         notifications: dict[str, Notification] = {}
         user_id_prefix_re = re.compile(rf"^{self._auth.user_id}_")
         for notification in self._get_notifications():
@@ -834,9 +834,9 @@ class Lock(Device):
         self._put_attributes({"lockAndLeaveEnabled": 1 if enabled else 0})
 
     def auto_lock_times(self) -> tuple[int, ...]:
-        """Returns the auto-lock delays this lock supports, in seconds.
+        """Returns the auto-lock delays that this lock supports, in seconds.
 
-        These are the delays :meth:`set_auto_lock_time` accepts. A delay of `0`
+        :meth:`set_auto_lock_time` accepts these delays. A delay of `0`
         turns off the auto-lock feature.
 
         :rtype: tuple[int, ...]
@@ -847,8 +847,8 @@ class Lock(Device):
         """Sets the auto_lock_time setting. Setting it to `0` turns off the
         auto-lock feature.
 
-        :param auto_lock_time: Number of seconds of inactivity before the lock
-            automatically locks itself. Must be one of :meth:`auto_lock_times`.
+        :param auto_lock_time: Number of seconds without activity before the
+            lock locks itself. Must be one of :meth:`auto_lock_times`.
         :type auto_lock_time: int
         :raise ValueError: When auto_lock_time is not supported by this lock.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
