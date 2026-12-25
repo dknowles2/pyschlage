@@ -177,8 +177,8 @@ class Session:
     ) -> None:
         """Runs the handshake.
 
-        :param sat: The SAT macaroon of the lock, as the hex string from the
-            cloud service or as the decoded bytes.
+        :param sat: The SAT from local pairing or the cloud service, as a hex
+            string or decoded bytes.
         :type sat: str or bytes
         :param cat: The Cloud Access Token of the lock, in the same form. Not
             used if the lock asks for a new one.
@@ -242,8 +242,8 @@ class Session:
         )
         return cipher
 
-    async def call(self, record: bytes) -> Any:
-        """Sends a trait call and returns the payload of the lock's reply.
+    async def call(self, record: bytes, *, request_id: int | None = None) -> Any:
+        """Sends a trait or ownership call and returns the payload of the lock's reply.
 
         All trait replies, for writes and for reads, put the payload one level
         down in the result of the envelope. This method gets the payload from
@@ -259,14 +259,19 @@ class Session:
 
         :param record: The plaintext CBOR record to send.
         :type record: bytes
+        :param request_id: The ID to check in an ownership reply.
+        :type request_id: int or None
+        :rtype: Any
         :raise pyschlage.exceptions.BleSessionError: When the session is not
             open, or fails.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a
             failure.
         """
-        return uweave.command_result(await self._exchange(record))
+        return uweave.command_result(
+            await self._exchange(record, request_id=request_id)
+        )
 
-    async def _exchange(self, record: bytes) -> Any:
+    async def _exchange(self, record: bytes, *, request_id: int | None = None) -> Any:
         """Sends a record and returns the result of the reply's envelope.
 
         This is :meth:`call` without the step that gets the payload. It is for
@@ -283,7 +288,7 @@ class Session:
                 # agree, or a reply has not arrived yet. We cannot know which.
                 self._cipher = None
                 raise
-        return uweave.decode_response(reply)
+        return uweave.decode_response(reply, request_id=request_id)
 
     async def _round_trip(self, cipher: crypto.RecordCipher, record: bytes) -> bytes:
         """Encrypts and sends a record, and returns the decrypted reply.
