@@ -1,32 +1,5 @@
 """Account-free commissioning of a Schlage Sense BE479."""
 
-# SPDX-License-Identifier: Apache-2.0
-#
-# Third-party notice for the pairing exchange adapted from
-# https://github.com/huguesb/schlage-uweave only:
-#
-# MIT License
-#
-# Copyright (c) 2026 Hugues Bruant <hugues@betakappaphi.com>
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
-
 from __future__ import annotations
 
 import asyncio
@@ -56,6 +29,8 @@ _SECURITY_MODE_UNSECURED = 0
 _P224_COORD_LEN = 28
 _MAX_TOKEN_LEN = 512
 
+# The pairing exchange and these blinding points come from schlage-uweave
+# (https://github.com/huguesb/schlage-uweave).
 _M = bytes.fromhex(
     "4d48c8ea8d23392e07e851fa6aa82048094e051372499c6fba62a74b6c185cab"
     "d52e2e8a9e2d21b0ec4ee141211fe29d64ea4d04463ae833"
