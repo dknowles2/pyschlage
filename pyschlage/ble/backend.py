@@ -30,7 +30,7 @@ from bleak.exc import BleakError
 from ..aio.backend import Setting
 from ..aio.lock import Lock
 from ..device import AlarmMode, BatteryState, DoorState, OperatingMode
-from ..exceptions import BleSessionError
+from ..exceptions import BleSessionError, UWeaveError
 from ..lock import lock_state_booleans
 from . import framing, uweave
 from .session import CatMinter, Session
@@ -237,6 +237,9 @@ class BleBackend:
     async def set_locked(self, lock: Lock, locked: bool) -> Lock:
         """Locks or unlocks the device.
 
+        If the lock accepts the command but the bolt position cannot be read,
+        both is_locked and is_jammed are None.
+
         :param lock: The lock to operate.
         :type lock: pyschlage.aio.Lock
         :param locked: True to lock, False to unlock.
@@ -252,7 +255,11 @@ class BleBackend:
 
         # A Sense BE479 can acknowledge the command without reporting the
         # bolt position. Neither pre-command flag describes the result.
-        return await self.get_state(replace(snapshot, is_locked=None, is_jammed=None))
+        snapshot = replace(snapshot, is_locked=None, is_jammed=None)
+        try:
+            return await self.get_state(snapshot)
+        except (BleSessionError, UWeaveError):
+            return snapshot
 
     async def get_state(self, lock: Lock) -> Lock:
         """Reads the current state of the lock over Bluetooth.

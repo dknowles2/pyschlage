@@ -343,6 +343,21 @@ class TestBleBackend:
         assert [cbor2.loads(msg) for msg in lock.plaintexts[2:]] == [{1: 6, 2: 3}]
 
     @pytest.mark.parametrize(
+        "error", [BleSessionError("disconnected"), UWeaveError("missing state")]
+    )
+    async def test_acknowledged_unlock_survives_failed_state_read(
+        self, wifi_lock_snapshot: Lock, error: Exception
+    ) -> None:
+        ble, lock = await self.opened()
+        start = replace(wifi_lock_snapshot, is_locked=True, is_jammed=True)
+        lock.replies_with_envelope({1: 8, 2: uweave.METHOD_SET, 17: {17: {}}})
+        with mock.patch.object(ble, "get_state", side_effect=error) as read:
+            got = await ble.set_locked(start, False)
+        read.assert_awaited_once()
+        assert got.is_locked is None
+        assert got.is_jammed is None
+
+    @pytest.mark.parametrize(
         ("setting", "value", "attribute", "field", "want"),
         [
             (Setting.BEEPER_ENABLED, 0, 2, "beeper_enabled", False),
