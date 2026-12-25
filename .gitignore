@@ -133,3 +133,9 @@ pyschlage/_version.py
 
 # Schlage credentials
 .schlage
+
+# Private Bluetooth recordings and ownership checkpoints
+*.dpapi
+timeline.json
+owner.json
+*.trace.json
