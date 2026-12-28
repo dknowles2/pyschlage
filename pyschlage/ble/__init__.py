@@ -2,7 +2,7 @@
 
 The locks use Google's uWeave protocol. uWeave sends CBOR-encoded RPC records
 through two GATT characteristics. An AES-EAX session encrypts the records. The
-cloud service issues the macaroon tokens that authorize the session.
+cloud service or a locally paired Sense BE479 issues the session tokens.
 ``PROTOCOL.md`` records what we know about the protocol.
 
 This package needs the ``ble`` extra::
@@ -14,10 +14,10 @@ the full protocol: discovery, the handshake, an authorized session, trait and
 setting reads, the lock-state read, lock and unlock of the bolt, and a setting
 write that was then set back.
 
-Two paths have not run on a lock. The first is the request for a new CAT: on
-every attempt, both locks sent a flag of zero, so they did not ask for one.
-The second is access codes, logs and commissioning. This package does not
-implement them, because we do not know their parameters.
+We tested local pairing, ownership and reconnection on a Sense BE479
+through an ESPHome Bluetooth proxy. Neither Encode model asked for a new
+CAT during testing. This package does not support access codes or logs
+over Bluetooth.
 
 ``scripts/ble_probe.py`` in the repository runs the protocol on a real lock one
 stage at a time. It does not change the lock unless you tell it to.
@@ -63,6 +63,7 @@ try:
         find_lock,
         matches,
     )
+    from .commissioning import Pairing, commission
     from .session import Session
     from .uweave import AuthMode
 except ModuleNotFoundError as ex:
@@ -76,9 +77,11 @@ __all__ = (
     "AuthMode",
     "BleBackend",
     "GattChannel",
+    "Pairing",
     "Session",
     "advertised_mac",
     "advertised_name",
+    "commission",
     "connect",
     "discover",
     "find_lock",
