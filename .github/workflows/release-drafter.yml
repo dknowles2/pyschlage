@@ -33,6 +33,7 @@ jobs:
       pull-requests: read
     outputs:
       release_id: ${{ steps.drafter.outputs.id }}
+      version: ${{ steps.calver.outputs.version }}
       notes: ${{ steps.drafter.outputs.body }}
     steps:
       - name: Compute next CalVer version
@@ -201,6 +202,7 @@ jobs:
           RELEASE: repos/${{ github.repository }}/releases/${{ needs.update_release_draft.outputs.release_id }}
           NOTES: ${{ needs.update_release_draft.outputs.notes }}
           BODY: ${{ needs.summarize.outputs.body }}
+          TAG_NAME: ${{ needs.update_release_draft.outputs.version }}
         run: |
           set -euo pipefail
           # Leave the release alone if a person published or edited it during
@@ -213,5 +215,6 @@ jobs:
             echo "::notice::The release was published or edited. It was not changed."
             exit 0
           fi
-          jq -n '{body: env.BODY}' |
+          # GitHub removes the tag name of a draft if an update does not include it.
+          jq -n '{body: env.BODY, tag_name: env.TAG_NAME}' |
             gh api --method PATCH "${RELEASE}" --input - --silent
