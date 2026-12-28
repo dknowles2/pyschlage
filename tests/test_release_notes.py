@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -28,32 +26,13 @@ CHANGELOG = """\
 * Build(deps): bump b from 1 to 2 (#656) [@dependabot[bot]](https://github.com/apps/dependabot), @someone
 """
 
-
-def _client(stop_reason: str, text: str) -> mock.Mock:
-    client = mock.Mock()
-    client.beta.messages.create.return_value = SimpleNamespace(
-        stop_reason=stop_reason,
-        content=[
-            SimpleNamespace(type="thinking", thinking=""),
-            SimpleNamespace(type="text", text=text),
-        ],
-    )
-    return client
-
-
-def _run(release: dict, client: mock.Mock, *flags: str) -> mock.Mock:
-    pull = {"number": 698, "title": "fix", "body": None}
-    with (
-        mock.patch.object(
-            release_notes,
-            "gh_api",
-            side_effect=lambda path, *a, **k: pull if "pulls" in path else release,
-        ) as gh_api,
-        mock.patch.object(release_notes.anthropic, "Anthropic", return_value=client),
-        mock.patch("sys.argv", ["release_notes.py", "42", *flags]),
-    ):
-        release_notes.main()
-    return gh_api
+PULL = {
+    "number": 698,
+    "title": "fix(ble): read the bolt position",
+    "labels": [{"name": "bug"}],
+    "files": [{"path": "pyschlage/ble/lock.py"}],
+    "body": "The lock returned no state.\n",
+}
 
 
 def test_without_dependabot() -> None:
@@ -66,95 +45,60 @@ def test_without_dependabot() -> None:
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_dependabot_merge_reuses_summary(tmp_path: Path, newline: str) -> None:
+def test_dependabot_merge_reuses_summary(newline: str) -> None:
     # The previous draft had no dependency updates.
-    old_changelog = CHANGELOG.split("## 🧩")[0]
-    previous = tmp_path / "previous.md"
-    old_notes = release_notes.compose("Old notes.", old_changelog)
-    previous.write_bytes(old_notes.replace("\n", newline).encode())
-    client = _client("end_turn", "New notes.")
-    gh_api = _run(
-        {"draft": True, "body": CHANGELOG}, client, "--previous", str(previous)
-    )
-    client.beta.messages.create.assert_not_called()
-    assert json.loads(gh_api.call_args.kwargs["stdin"]) == {
-        "body": release_notes.compose("Old notes.", CHANGELOG)
-    }
+    previous = release_notes.assemble("Old notes.", CHANGELOG.split("## 🧩")[0])
+    previous = previous.replace("\n", newline)
+    assert release_notes.reusable_summary(CHANGELOG, previous) == "Old notes."
 
 
 @pytest.mark.parametrize(
-    "previous_notes",
+    "previous",
     [
         "",
-        # The previous rewrite failed, so there is no summary.
+        # Claude failed in the previous run, so there is no summary.
         CHANGELOG,
         # A pull request was added.
-        release_notes.compose("Old notes.", CHANGELOG.replace("#698", "#600")),
+        release_notes.assemble("Old notes.", CHANGELOG.replace("#698", "#600")),
         # A pull request moved to a different section.
-        release_notes.compose(
+        release_notes.assemble(
             "Old notes.", CHANGELOG.replace("🐞 Bug fixes", "⚠️ Breaking changes")
         ),
     ],
 )
-def test_other_changes_call_claude(tmp_path: Path, previous_notes: str) -> None:
-    previous = tmp_path / "previous.md"
-    previous.write_text(previous_notes)
-    client = _client("end_turn", "New notes.")
-    _run({"draft": True, "body": CHANGELOG}, client, "--previous", str(previous))
-    client.beta.messages.create.assert_called_once()
+def test_other_changes_need_claude(previous: str) -> None:
+    assert release_notes.reusable_summary(CHANGELOG, previous) == ""
 
 
-def test_only_dependabot_does_not_call_claude() -> None:
+def test_only_dependabot_does_not_need_claude() -> None:
     changelog = "## 🧩" + CHANGELOG.split("## 🧩")[1]
-    client = _client("end_turn", "New notes.")
-    gh_api = _run({"draft": True, "body": changelog}, client)
-    client.beta.messages.create.assert_not_called()
-    body = json.loads(gh_api.call_args.kwargs["stdin"])["body"]
-    assert body.startswith(release_notes.MAINTENANCE_NOTES)
+    summary = release_notes.reusable_summary(changelog, "")
+    assert summary == release_notes.MAINTENANCE_NOTES
 
 
-def test_summarize_ignores_thinking() -> None:
-    client = _client("end_turn", " Notes. \n")
-    assert release_notes.summarize(client, "prompt") == "Notes."
+def _run(capsys: pytest.CaptureFixture[str], *args: str | Path) -> str:
+    with mock.patch("sys.argv", ["release_notes.py", *map(str, args)]):
+        release_notes.main()
+    return capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    ("stop_reason", "text"),
-    [("refusal", ""), ("max_tokens", "Half a sent"), ("end_turn", " ")],
-)
-def test_summarize_rejects_unusable_reply(stop_reason: str, text: str) -> None:
-    with pytest.raises(RuntimeError, match=stop_reason):
-        release_notes.summarize(_client(stop_reason, text), "prompt")
+def test_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text(CHANGELOG)
+    summary = tmp_path / "summary.md"
+    summary.write_text("New notes.\n")
+    final = tmp_path / "final.md"
 
+    with mock.patch.object(release_notes, "fetch_pull", return_value=PULL) as fetch:
+        collected = _run(capsys, "collect", notes)
+    fetch.assert_called_once_with(698)
+    assert "Labels: bug" in collected
+    assert "- pyschlage/ble/lock.py" in collected
+    assert "The lock returned no state." in collected
 
-def test_main_saves_summary_and_changelog() -> None:
-    release = {"draft": True, "body": CHANGELOG}
-    gh_api = _run(release, _client("end_turn", "Notes."))
-    call = gh_api.call_args
-    assert call.args[:3] == ("releases/42", "--method", "PATCH")
-    # Only the body is sent, so the release stays a draft.
-    assert json.loads(call.kwargs["stdin"]) == {
-        "body": release_notes.compose("Notes.", CHANGELOG)
-    }
-    assert CHANGELOG.strip() in release_notes.compose("Notes.", CHANGELOG)
+    final.write_text(_run(capsys, "assemble", summary, notes))
+    assert final.read_text().startswith("New notes.\n\n<details>")
+    assert CHANGELOG.strip() in final.read_text()
 
-
-def test_main_dry_run_does_not_save(capsys: pytest.CaptureFixture[str]) -> None:
-    release = {"draft": True, "body": CHANGELOG}
-    gh_api = _run(release, _client("end_turn", "Notes."), "--dry-run")
-    assert all("PATCH" not in call.args for call in gh_api.call_args_list)
-    assert capsys.readouterr().out.startswith("Notes.")
-
-
-@pytest.mark.parametrize(
-    "release",
-    [
-        {"draft": False, "body": CHANGELOG},
-        {"draft": True, "body": release_notes.compose("Notes.", CHANGELOG)},
-    ],
-)
-def test_main_leaves_other_releases_alone(release: dict) -> None:
-    client = _client("end_turn", "Notes.")
-    with pytest.raises(SystemExit):
-        _run(release, client)
-    client.beta.messages.create.assert_not_called()
+    assert _run(capsys, "reuse", notes, final) == "New notes."
+    assert _run(capsys, "reuse", notes, notes) == ""
