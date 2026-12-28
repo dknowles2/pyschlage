@@ -1,7 +1,9 @@
 name: Release Drafter
 
-# Release Drafter writes a list of the merged pull requests. Then Claude writes
-# a summary above that list. If Claude fails, the draft keeps the list only.
+# Release Drafter makes a list of the merged pull requests, but does not save it.
+# Claude writes a summary of the list. Then the last job saves the draft one
+# time, so the draft never shows incomplete notes. If Claude fails, the last job
+# saves the list only.
 
 "on":
   push:
@@ -23,16 +25,17 @@ permissions:
   contents: read
 
 jobs:
-  update_release_draft:
+  list_changes:
     runs-on: ubuntu-latest
     permissions:
       # The daily run looks for the last successful run.
       actions: read
-      # Release Drafter creates or updates the draft release.
+      # Only a token that can write can see draft releases.
       contents: write
       pull-requests: read
     outputs:
-      release_id: ${{ steps.drafter.outputs.id }}
+      draft_id: ${{ steps.draft.outputs.id }}
+      draft_updated_at: ${{ steps.draft.outputs.updated_at }}
       version: ${{ steps.calver.outputs.version }}
       notes: ${{ steps.drafter.outputs.body }}
     steps:
@@ -56,21 +59,30 @@ jobs:
           echo "Latest release: ${latest:-<none>}; next version: ${version}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
+      - name: Find the current draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq 'map(select(.draft))[0] // {} | "id=\(.id // "")", "name=\(.name // "")", "updated_at=\(.updated_at // "")"' \
+            | tee -a "${GITHUB_OUTPUT}"
+
       # This saves Claude usage, and keeps manual changes to the draft.
       - name: Check if the draft is current
         id: current
         if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT: ${{ steps.draft.outputs.name }}
           VERSION: ${{ steps.calver.outputs.version }}
         run: |
           set -euo pipefail
           last_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-drafter.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')"
-          draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
-            --jq 'map(select(.draft))[0].name // ""')"
-          echo "Last run: ${last_sha:-<none>}; draft: ${draft:-<none>}"
-          if [[ "${last_sha}" == "${GITHUB_SHA}" && "${draft:-${VERSION}}" == "${VERSION}" ]]; then
+          echo "Last run: ${last_sha:-<none>}; draft: ${DRAFT:-<none>}"
+          if [[ "${last_sha}" == "${GITHUB_SHA}" && "${DRAFT:-${VERSION}}" == "${VERSION}" ]]; then
             echo "Nothing merged since the last run."
             echo "skip=true" >> "${GITHUB_OUTPUT}"
           fi
@@ -81,15 +93,16 @@ jobs:
         if: steps.current.outputs.skip != 'true'
         with:
           version: ${{ steps.calver.outputs.version }}
+          dry-run: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Claude runs only in this job, where the token can only read. The job that can
   # write gets only the text.
   summarize:
-    needs: update_release_draft
+    needs: list_changes
     # If nothing merged since the last release, there is nothing to summarize.
-    if: contains(needs.update_release_draft.outputs.notes, '(#')
+    if: contains(needs.list_changes.outputs.notes, '(#')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,7 +118,7 @@ jobs:
       - name: Collect the merged pull requests
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: ${{ needs.update_release_draft.outputs.notes }}
+          NOTES: ${{ needs.list_changes.outputs.notes }}
         run: |
           set -euo pipefail
           printf '%s' "${NOTES}" > release-notes.md
@@ -189,32 +202,37 @@ jobs:
             echo "${delimiter}"
           } >> "${GITHUB_OUTPUT}"
 
-  update_description:
-    needs: [update_release_draft, summarize]
-    if: needs.summarize.outputs.body != ''
+  save_draft:
+    needs: [list_changes, summarize]
+    # Also run if Claude fails, so that the draft has all of the changes.
+    if: ${{ !cancelled() && contains(needs.list_changes.outputs.notes, '(#') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Replace the draft notes
+      - name: Save the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE: repos/${{ github.repository }}/releases/${{ needs.update_release_draft.outputs.release_id }}
-          NOTES: ${{ needs.update_release_draft.outputs.notes }}
-          BODY: ${{ needs.summarize.outputs.body }}
-          TAG_NAME: ${{ needs.update_release_draft.outputs.version }}
+          RELEASES: repos/${{ github.repository }}/releases
+          DRAFT_ID: ${{ needs.list_changes.outputs.draft_id }}
+          DRAFT_UPDATED_AT: ${{ needs.list_changes.outputs.draft_updated_at }}
+          VERSION: ${{ needs.list_changes.outputs.version }}
+          BODY: ${{ needs.summarize.outputs.body || needs.list_changes.outputs.notes }}
         run: |
           set -euo pipefail
-          # Leave the release alone if a person published or edited it during
-          # this run.
-          release="$(gh api "${RELEASE}")"
-          if ! jq -e '
-            def normalize: gsub("\r"; "") | sub("\\s+$"; "");
-            .draft and (.body | normalize) == (env.NOTES | normalize)
-          ' <<< "${release}" > /dev/null; then
-            echo "::notice::The release was published or edited. It was not changed."
+          # Leave the release alone if a person published, edited or deleted it
+          # during this run.
+          draft="$(gh api "${RELEASES}" \
+            --jq 'map(select(.draft))[0] // {} | "\(.id // "") \(.updated_at // "")"')"
+          if [[ "${draft}" != "${DRAFT_ID} ${DRAFT_UPDATED_AT}" ]]; then
+            echo "::notice::A person changed the draft during this run. It was not saved."
             exit 0
           fi
-          # GitHub removes the tag name of a draft if an update does not include it.
-          jq -n '{body: env.BODY, tag_name: env.TAG_NAME}' |
-            gh api --method PATCH "${RELEASE}" --input - --silent
+          # Always send the tag name. GitHub removes it from a draft if an update
+          # does not include it.
+          release="$(jq -n '{name: env.VERSION, tag_name: env.VERSION, body: env.BODY, draft: true}')"
+          if [[ -n "${DRAFT_ID}" ]]; then
+            gh api --method PATCH "${RELEASES}/${DRAFT_ID}" --input - --silent <<< "${release}"
+          else
+            gh api --method POST "${RELEASES}" --input - --silent <<< "${release}"
+          fi
