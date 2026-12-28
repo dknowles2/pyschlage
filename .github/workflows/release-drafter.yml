@@ -7,9 +7,11 @@ name: Release Drafter
   push:
     branches:
       - main
-  # Roll the draft version over on the 1st of each month even if nothing merges.
+  # An automatic Dependabot merge uses GITHUB_TOKEN, so it does not cause a push
+  # event. The daily run adds those merges, and changes the draft version when a
+  # new month starts. It is after the usual time of the Dependabot merges.
   schedule:
-    - cron: "5 6 1 * *"
+    - cron: "7 19 * * *"
   workflow_dispatch:
 
 # Each run writes all of the notes again, so only the last run is important.
@@ -24,6 +26,8 @@ jobs:
   update_release_draft:
     runs-on: ubuntu-latest
     permissions:
+      # The daily run looks for the last successful run.
+      actions: read
       # Release Drafter creates or updates the draft release.
       contents: write
       pull-requests: read
@@ -51,8 +55,29 @@ jobs:
           echo "Latest release: ${latest:-<none>}; next version: ${version}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
+      # This saves Claude usage, and keeps manual changes to the draft.
+      - name: Check if the draft is current
+        id: current
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.calver.outputs.version }}
+        run: |
+          set -euo pipefail
+          last_sha="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release-drafter.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""')"
+          draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq 'map(select(.draft))[0].name // ""')"
+          echo "Last run: ${last_sha:-<none>}; draft: ${draft:-<none>}"
+          if [[ "${last_sha}" == "${GITHUB_SHA}" && "${draft:-${VERSION}}" == "${VERSION}" ]]; then
+            echo "Nothing merged since the last run."
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # If this step does not run, it has no output, and the other jobs do not run.
       - uses: release-drafter/release-drafter@v8.0.0
         id: drafter
+        if: steps.current.outputs.skip != 'true'
         with:
           version: ${{ steps.calver.outputs.version }}
         env:
