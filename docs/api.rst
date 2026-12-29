@@ -91,6 +91,14 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.device.AsyncCommandResponse
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.firmware.Firmware
+   :members:
+   :undoc-members:
+
 
 Device attributes
 -----------------

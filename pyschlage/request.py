@@ -18,6 +18,12 @@ The main API root URL is :data:`pyschlage.auth.BASE_URL`. This one is here
 because only requests use it.
 """
 
+FIRMWARE_BASE_URL = "https://api.allegionengage.com/api"
+"""Root URL of the Allegion firmware manifest service."""
+
+FIRMWARE_ACCEPT_HEADER = "application/json; version=3"
+"""``Accept`` header required by the Allegion firmware manifest service."""
+
 ADD_ACCESS_CODE = "addaccesscode"
 """Command that adds an access code to a lock."""
 
@@ -57,6 +63,9 @@ UPDATE_FOB = "updatefob"
 UPDATE_LOCK_DATETIME = "updatelockdatetime"
 """Command that synchronizes the clock of a lock connected through a bridge."""
 
+UPDATE_LOCK_FIRMWARE = "updatelockfirmware"
+"""Command that triggers a WiFi firmware update on a lock."""
+
 
 class Request(NamedTuple):
     """A request to the Schlage WiFi cloud service.
@@ -82,6 +91,12 @@ class Request(NamedTuple):
     None means the main API root URL. Almost all requests use it.
     """
 
+    headers: dict[str, str] | None = None
+    """Additional HTTP headers for this request, if any."""
+
+    authenticated: bool = True
+    """Whether to attach Cognito authentication and the thinCloud API key."""
+
     @property
     def kwargs(self) -> dict[str, Any]:
         """The optional arguments of this request, as keyword arguments.
@@ -95,6 +110,10 @@ class Request(NamedTuple):
             kwargs["json"] = self.json
         if self.base_url is not None:
             kwargs["base_url"] = self.base_url
+        if self.headers is not None:
+            kwargs["headers"] = self.headers
+        if not self.authenticated:
+            kwargs["authenticated"] = False
         return kwargs
 
 
@@ -129,6 +148,70 @@ def send_command(device_id: str, command: str, data: dict[str, Any]) -> Request:
     """
     return Request(
         "post", f"devices/{device_id}/commands", json={"data": data, "name": command}
+    )
+
+
+def send_async_command(
+    device_id: str, command: str, data: dict[str, Any] | None = None
+) -> Request:
+    """Returns a request that sends an asynchronous command to a device.
+
+    :meta private:
+    """
+    return Request(
+        "post",
+        f"devices/{device_id}/commands",
+        params={"async": "true"},
+        json={"data": {} if data is None else data, "name": command},
+    )
+
+
+def get_command_status(device_id: str, command_id: str) -> Request:
+    """Returns a request that queries a remote command by ID.
+
+    Note that the Schlage Home 8.2.0 app declares this endpoint as ``POST``
+    with no request body and has zero callers for it; it returns a
+    ``RemoteCommand`` dict rather than a status enum.
+
+    :meta private:
+    """
+    return Request("post", f"devices/{device_id}/commands/{command_id}")
+
+
+def get_available_firmware(lock_type: str, *, sni: int) -> Request:
+    """Returns a request that fetches available firmware manifests for a lock type.
+
+    :meta private:
+    """
+    return Request(
+        "get",
+        f"firmware/{lock_type}",
+        params={"v": 3, "page": 1, "sni": sni},
+        base_url=FIRMWARE_BASE_URL,
+        headers={"Accept": FIRMWARE_ACCEPT_HEADER},
+        authenticated=False,
+    )
+
+
+def update_lock_firmware(
+    device_id: str,
+    *,
+    user_id: str,
+    firmware_url: str,
+    delay_update: bool = False,
+) -> Request:
+    """Returns a request that initiates a WiFi firmware update on a lock.
+
+    :meta private:
+    """
+    return send_async_command(
+        device_id,
+        UPDATE_LOCK_FIRMWARE,
+        {
+            "userId": user_id,
+            "firmwareVersionURL": firmware_url,
+            "delayUpdate": 1 if delay_update else 0,
+        },
     )
 
 

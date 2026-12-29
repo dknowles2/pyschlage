@@ -15,6 +15,18 @@ class TestKwargs:
         req = request.Request("get", "x", base_url="https://example.test/v1")
         assert req.kwargs == {"base_url": "https://example.test/v1"}
 
+    def test_passes_headers_and_unauthenticated(self) -> None:
+        req = request.Request(
+            "get",
+            "firmware/be489wifi",
+            headers={"Accept": "application/json; version=3"},
+            authenticated=False,
+        )
+        assert req.kwargs == {
+            "headers": {"Accept": "application/json; version=3"},
+            "authenticated": False,
+        }
+
 
 class TestMintCat:
     def test_targets_the_catstar_service(self) -> None:
@@ -28,6 +40,56 @@ class TestMintCat:
         # Request paths are joined to the root URL with a "/". A "/" at the end
         # of the root URL would give two.
         assert not request.CATSTAR_BASE_URL.endswith("/")
+
+
+class TestAsyncCommandsAndFirmware:
+    def test_send_async_command_default_data(self) -> None:
+        req = request.send_async_command("__device_uuid__", "pinglock")
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            params={"async": "true"},
+            json={"data": {}, "name": "pinglock"},
+        )
+
+    def test_get_command_status(self) -> None:
+        req = request.get_command_status("__device_uuid__", "__cmd_id__")
+        assert req == request.Request(
+            "post", "devices/__device_uuid__/commands/__cmd_id__"
+        )
+
+    def test_get_available_firmware(self) -> None:
+        req = request.get_available_firmware("be489wifi", sni=0)
+        assert req == request.Request(
+            "get",
+            "firmware/be489wifi",
+            params={"v": 3, "page": 1, "sni": 0},
+            base_url=request.FIRMWARE_BASE_URL,
+            headers={"Accept": request.FIRMWARE_ACCEPT_HEADER},
+            authenticated=False,
+        )
+        assert not request.FIRMWARE_BASE_URL.endswith("/")
+
+    def test_update_lock_firmware(self) -> None:
+        req = request.update_lock_firmware(
+            "__device_uuid__",
+            user_id="__user__",
+            firmware_url="https://example.test/fw.bin",
+            delay_update=True,
+        )
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            params={"async": "true"},
+            json={
+                "data": {
+                    "userId": "__user__",
+                    "firmwareVersionURL": "https://example.test/fw.bin",
+                    "delayUpdate": 1,
+                },
+                "name": request.UPDATE_LOCK_FIRMWARE,
+            },
+        )
 
 
 class TestGetCredentials:

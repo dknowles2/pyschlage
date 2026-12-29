@@ -24,14 +24,23 @@ from .device import (
     SELENE_DEVICE_TYPES,
     WIFI_DEVICE_TYPES,
     AlarmMode,
+    AsyncCommandResponse,
     BatteryState,
     Device,
     DeviceType,
     DoorState,
     LockState,
     OperatingMode,
+    response_json_or_none,
 )
 from .exceptions import NotAuthenticatedError, UnknownError
+from .firmware import (
+    Firmware,
+    firmware_endpoint_for,
+    firmware_sni_for,
+    parse_firmware_manifest,
+    validate_firmware_update_args,
+)
 from .log import KEYPAD_DISABLED_INVALID_CODE, LockLog
 from .notification import ON_UNLOCK_ACTION, Notification
 from .request import DELETE_ALL_FOBS
@@ -1303,6 +1312,68 @@ class Lock(Device):
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
         self._toggle(0)
+
+    def get_available_firmware(self) -> list[Firmware]:
+        """Fetches available firmware releases for this lock from the manifest service.
+
+        :rtype: list[pyschlage.firmware.Firmware]
+        :raise ValueError: When :attr:`device_type` is not a recognized device type.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the lock is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        lock_type = firmware_endpoint_for(self.device_type)
+        sni = firmware_sni_for(self.device_type, self.firmware_version)
+        resp = send(
+            self._auth,
+            request.get_available_firmware(lock_type, sni=sni),
+        )
+        return parse_firmware_manifest(resp.json())
+
+    def update_firmware(
+        self, firmware_url: str, *, delay_update: bool = False
+    ) -> AsyncCommandResponse:
+        """Initiates a WiFi firmware update on this lock.
+
+        Sends an asynchronous ``updatelockfirmware`` command. Check
+        :attr:`supported_features` ``.wifi_update_command`` to verify that the
+        lock advertises support for WiFi firmware updates, and check
+        :attr:`AsyncCommandResponse.command_id` (and
+        :attr:`~AsyncCommandResponse.error_status_code`) on the returned
+        response to confirm acceptance.
+
+        :param firmware_url: Download URL from :attr:`Firmware.url
+            <pyschlage.firmware.Firmware.url>`.
+        :type firmware_url: str
+        :param delay_update: If ``True``, sends ``delayUpdate: 1`` to defer the
+            update; if ``False`` (default), sends ``delayUpdate: 0`` to apply
+            immediately.
+        :type delay_update: bool
+        :rtype: pyschlage.device.AsyncCommandResponse
+        :raise TypeError: When ``firmware_url`` is not a string or
+            ``delay_update`` is not a ``bool``.
+        :raise ValueError: When ``firmware_url`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the lock is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        validate_firmware_update_args(firmware_url, delay_update)
+        resp = send(
+            self._auth,
+            request.update_lock_firmware(
+                self.device_id,
+                user_id=self._auth.user_id,
+                firmware_url=firmware_url,
+                delay_update=delay_update,
+            ),
+        )
+        return AsyncCommandResponse.from_json(response_json_or_none(resp))
 
     def last_changed_by(
         self,

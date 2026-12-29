@@ -614,3 +614,124 @@ def test_async_access_token_across_event_loops(
     asyncio.run(contend())
     asyncio.run(contend())
     assert cognito.authenticate_calls == 2
+
+
+@mock.patch("requests.request")
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth")
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_unauthenticated_200_first(mock_cognito, mock_srp_auth, mock_request):
+    mock_request.return_value = mock.Mock(status_code=200)
+    auth = _auth.Auth("__username__", "__password__")
+    caller_headers = {"Accept": "application/json; version=3"}
+    auth.request(
+        "get",
+        "firmware/be489wifi",
+        base_url="https://api.allegionengage.com/api",
+        authenticated=False,
+        headers=caller_headers,
+    )
+    mock_request.assert_called_once_with(
+        "get",
+        "https://api.allegionengage.com/api/firmware/be489wifi",
+        timeout=60,
+        headers={"Accept": "application/json; version=3"},
+    )
+    assert caller_headers == {"Accept": "application/json; version=3"}
+
+
+@mock.patch("requests.request")
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth")
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_unauthenticated_401_retries_once_with_bearer_no_api_key(
+    mock_cognito, mock_srp_auth, mock_request
+):
+    resp_401 = mock.Mock(status_code=401)
+    resp_200 = mock.Mock(status_code=200)
+    mock_request.side_effect = [resp_401, resp_200]
+    auth = _auth.Auth("__username__", "__password__")
+    got = auth.request(
+        "get",
+        "firmware/be489wifi",
+        base_url="https://api.allegionengage.com/api",
+        authenticated=False,
+        headers={"Accept": "application/json; version=3"},
+    )
+    assert got is resp_200
+    assert mock_request.call_args_list == [
+        mock.call(
+            "get",
+            "https://api.allegionengage.com/api/firmware/be489wifi",
+            timeout=60,
+            headers={"Accept": "application/json; version=3"},
+        ),
+        mock.call(
+            "get",
+            "https://api.allegionengage.com/api/firmware/be489wifi",
+            timeout=60,
+            headers={"Accept": "application/json; version=3"},
+            auth=mock_srp_auth.return_value,
+        ),
+    ]
+
+
+@mock.patch("requests.request")
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth")
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_unauthenticated_401_then_401_raises(
+    mock_cognito, mock_srp_auth, mock_request
+):
+    resp_401 = mock.Mock(
+        status_code=401,
+        reason="Unauthorized",
+        json=mock.Mock(return_value={"message": "denied"}),
+    )
+    resp_401.raise_for_status.side_effect = requests.HTTPError("401")
+    mock_request.side_effect = [mock.Mock(status_code=401), resp_401]
+    auth = _auth.Auth("__username__", "__password__")
+    with pytest.raises(UnknownError, match="denied") as exc_info:
+        auth.request(
+            "get",
+            "firmware/be489wifi",
+            base_url="https://api.allegionengage.com/api",
+            authenticated=False,
+        )
+    assert exc_info.value.status_code == 401
+    assert mock_request.call_count == 2
+
+
+@mock.patch("requests.request")
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth")
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_unauthenticated_no_headers(mock_cognito, mock_srp_auth, mock_request):
+    mock_request.return_value = mock.Mock(status_code=200)
+    auth = _auth.Auth("__username__", "__password__")
+    auth.request(
+        "get",
+        "firmware/be489wifi",
+        base_url="https://api.allegionengage.com/api",
+        authenticated=False,
+    )
+    mock_request.assert_called_once_with(
+        "get",
+        "https://api.allegionengage.com/api/firmware/be489wifi",
+        timeout=60,
+    )
+
+
+@mock.patch("requests.request")
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth")
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_preserves_caller_headers_without_mutation(
+    mock_cognito, mock_srp_auth, mock_request
+):
+    auth = _auth.Auth("__username__", "__password__")
+    caller_headers = {"X-Custom": "1"}
+    auth.request("get", "/foo", headers=caller_headers)
+    mock_request.assert_called_once_with(
+        "get",
+        "https://api.allegion.yonomi.cloud/v1/foo",
+        timeout=60,
+        auth=mock_srp_auth.return_value,
+        headers={"X-Custom": "1", "X-Api-Key": _auth.API_KEY},
+    )
+    assert caller_headers == {"X-Custom": "1"}

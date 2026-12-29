@@ -1,5 +1,7 @@
 """Schlage devices."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from typing import Any
@@ -15,7 +17,7 @@ class _MissingAsUnknown(IntEnum):
     """Base class for enums that map unknown values to UNKNOWN."""
 
     @classmethod
-    def _missing_(cls, value: object) -> "_MissingAsUnknown":
+    def _missing_(cls, value: object) -> _MissingAsUnknown:
         return cls["UNKNOWN"]
 
 
@@ -120,6 +122,78 @@ SELENE_DEVICE_TYPES = (
 credentials."""
 
 
+def response_json_or_none(resp: Response) -> Any:
+    """Decodes JSON from a requests Response, returning None on empty/non-JSON bodies.
+
+    :meta private:
+    """
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class AsyncCommandResponse:
+    """Response returned by an asynchronous remote command.
+
+    Callers should check :attr:`command_id` (and :attr:`error_status_code` /
+    :attr:`error_message`) to confirm that the command was accepted; the
+    Schlage Home app treats an absent or empty ``command_id`` as failure.
+    """
+
+    command_id: str | None = None
+    """The command identifier returned by the cloud service, if any."""
+
+    device_id: str | None = None
+    """The device identifier associated with the command, if any."""
+
+    name: str | None = None
+    """The command name returned by the cloud service, if any."""
+
+    user_id: str | None = None
+    """The user identifier associated with the command, if any."""
+
+    error_status_code: int | None = None
+    """Error status code returned in the response body, if any."""
+
+    error_message: str | None = None
+    """Error message returned in the response body, if any."""
+
+    @classmethod
+    def from_json(cls, json: Any) -> AsyncCommandResponse:
+        """Creates an AsyncCommandResponse from a JSON object.
+
+        :meta private:
+        """
+        if not isinstance(json, dict):
+            return cls()
+        raw_id = json.get("id")
+        raw_device_id = json.get("deviceId")
+        raw_name = json.get("name")
+        raw_user_id = json.get("userId")
+        raw_error = json.get("error")
+
+        error_status_code: int | None = None
+        error_message: str | None = None
+        if isinstance(raw_error, dict):
+            raw_status = raw_error.get("statusCode")
+            if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+                error_status_code = raw_status
+            raw_message = raw_error.get("message")
+            if isinstance(raw_message, str):
+                error_message = raw_message
+
+        return cls(
+            command_id=raw_id if isinstance(raw_id, str) else None,
+            device_id=raw_device_id if isinstance(raw_device_id, str) else None,
+            name=raw_name if isinstance(raw_name, str) else None,
+            user_id=raw_user_id if isinstance(raw_user_id, str) else None,
+            error_status_code=error_status_code,
+            error_message=error_message,
+        )
+
+
 @dataclass
 class Device(Mutable):
     """Base class for Schlage devices."""
@@ -135,3 +209,59 @@ class Device(Mutable):
         if not self._auth:
             raise NotAuthenticatedError
         return send(self._auth, request.send_command(self.device_id, command, data))
+
+    def send_async_command(
+        self, command: str, data: dict[str, Any] | None = None
+    ) -> AsyncCommandResponse:
+        """Sends an asynchronous command to the device.
+
+        Callers should check :attr:`AsyncCommandResponse.command_id` (and
+        :attr:`~AsyncCommandResponse.error_status_code`) to confirm that the
+        command was accepted.
+
+        :param command: The remote command name.
+        :type command: str
+        :param data: Optional command payload dictionary.
+        :type data: dict[str, Any] | None
+        :rtype: pyschlage.device.AsyncCommandResponse
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the device is
+            not authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        resp = send(
+            self._auth,
+            request.send_async_command(self.device_id, command, data),
+        )
+        return AsyncCommandResponse.from_json(response_json_or_none(resp))
+
+    def get_command_status(self, command_id: str) -> dict[str, Any]:
+        """Queries a remote command by ID via ``POST devices/{id}/commands/{commandId}``.
+
+        Note: This endpoint is declared in the Schlage Home 8.2.0 app (with no
+        request body) but has zero callers in the app and returns a
+        ``RemoteCommand`` dict rather than a status enum. The mobile app tracks
+        asynchronous command completion via MQTT/WebSocket push updates and a
+        fallback ``GET devices/{id}`` refresh instead.
+
+        :param command_id: The command identifier to query.
+        :type command_id: str
+        :rtype: dict[str, Any]
+        :raise ValueError: When ``command_id`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the device is
+            not authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise ValueError("command_id must be a non-empty string")
+        resp = send(
+            self._auth,
+            request.get_command_status(self.device_id, command_id.strip()),
+        )
+        body = response_json_or_none(resp)
+        return body if isinstance(body, dict) else {}

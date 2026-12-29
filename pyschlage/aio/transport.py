@@ -97,12 +97,20 @@ class AiohttpTransport:
         :raise pyschlage.exceptions.UnknownError: When the service answers with
             any other error.
         """
-        token = await self._auth.async_access_token()
-        resp = await self._request(request, token)
-        if resp.status == HTTPStatus.UNAUTHORIZED:
-            self._auth.invalidate_access_token(token)
+        if request.authenticated:
             token = await self._auth.async_access_token()
-            resp = await self._request(request, token)
+            resp = await self._request(request, token, include_api_key=True)
+            if resp.status == HTTPStatus.UNAUTHORIZED:
+                self._auth.invalidate_access_token(token)
+                token = await self._auth.async_access_token()
+                resp = await self._request(request, token, include_api_key=True)
+        else:
+            resp = await self._request(request, None, include_api_key=False)
+            if resp.status == HTTPStatus.UNAUTHORIZED:
+                # Mirror AWSTokenAuthenticator.REFRESH_TOKEN_AUTHENTICATOR:
+                # retry once with Cognito Bearer token and no X-Api-Key.
+                token = await self._auth.async_access_token()
+                resp = await self._request(request, token, include_api_key=False)
         if resp.ok:
             return resp.body
         message = resp.reason
@@ -115,11 +123,16 @@ class AiohttpTransport:
         # notification, the client tries a different request on 404 and 409.
         raise UnknownError(message, status_code=resp.status)
 
-    async def _request(self, request: Request, token: str) -> _Response:
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "X-Api-Key": API_KEY,
-        }
+    async def _request(
+        self, request: Request, token: str | None, *, include_api_key: bool
+    ) -> _Response:
+        headers: dict[str, str] = {}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        if include_api_key:
+            headers["X-Api-Key"] = API_KEY
+        if request.headers:
+            headers.update(request.headers)
         kwargs: dict[str, Any] = {}
         if self._timeout is not None:
             kwargs["timeout"] = self._timeout
