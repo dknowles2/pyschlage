@@ -374,16 +374,22 @@ is UTC-04:00. During BLE commissioning (`BleCommission`), the app computes
 `TimeUtility.getTimeZoneOffset(TimeZone.getDefault())` from the phone's raw
 (standard-time) offset and writes it via lock config group attribute `20`
 (`SET_TIMEZONE`) alongside DST transition times; BLE reads use attribute `21`
-(`REQUEST_TIME_ZONE`). `TimeUtility.NO_TIMEZONE = -999` is the app's sentinel
-for "no timezone". In `SenseRemoteDeviceService`, the app explicitly overwrites
-`attributes.timezone` with `-999` for Sense (`be479`) locks or any lock with
-`relatedDevices` (bridged via `br400`), which explains why Sense/bridged cloud
-payloads can report out-of-range values such as `-60`. `pyschlage` mirrors this
-by returning `None` for `be479` and bridged locks, as well as for `-999` or
-values outside the valid UTC offset range `-48..56` (`-12:00` to `+14:00`).
-Note that `AccessCodeCborParser.parse` also passes `attributes.timezone` to
-`Schedule.parseScheduleData` (stored as `mTimezone`), though
-`Schedule.getBytes()` omits it and `getTimezone()` has no callers.
+(`REQUEST_TIME_ZONE`). The cloud value is a fixed offset that may or may not
+include DST (e.g. a live `be489wifi` in US Eastern reported `-16`). Because
+the lock's clock follows DST, `Lock.timezone` must not be passed to
+`TemporarySchedule.from_aware()` / `to_aware()` or used for `LockSchedule`;
+use a `zoneinfo.ZoneInfo` for the lock's location instead.
+`TimeUtility.NO_TIMEZONE = -999` is the app's sentinel for "no timezone". In
+`SenseRemoteDeviceService`, the app explicitly overwrites `attributes.timezone`
+with `-999` for Sense (`be479`) locks or any lock with non-empty
+`relatedDevices` (bridged via `br400`), so the app treats the cloud value as
+unreliable for these devices; the meaning of values such as `-60` is still
+unknown. `pyschlage` mirrors this by returning `None` for `be479` and bridged
+locks, as well as for `-999` or values outside the valid UTC offset range
+`-48..56` (`-12:00` to `+14:00`). Note that `AccessCodeCborParser.parse` also
+passes `attributes.timezone` to `Schedule.parseScheduleData` (stored as
+`mTimezone`), though `Schedule.getBytes()` omits it and `getTimezone()` has no
+callers.
 
 Writes use `PUT devices/{id}` with `{"attributes": {...}}`. The response is
 the full updated device. `pyschlage.lock.Lock._put_attributes` works in this

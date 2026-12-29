@@ -926,11 +926,14 @@ def lock_fields(json: payload.LockJson) -> LockFields:
     )
 
     device_type = json["devicetypeId"]
-    related_devices = _parse_related_devices(json.get("relatedDevices"))
+    raw_related_devices = json.get("relatedDevices")
+    related_devices = _parse_related_devices(raw_related_devices)
     lock_timezone = _parse_timezone(
         attributes.get("timezone"),
         device_type=device_type,
-        has_related_devices=bool(related_devices),
+        has_related_devices=(
+            isinstance(raw_related_devices, list) and len(raw_related_devices) > 0
+        ),
     )
 
     return {
@@ -1267,14 +1270,19 @@ class Lock(Device):
     """Dual-door linked-lock configuration reported by Selene locks, or None."""
 
     timezone: datetime.timezone | None = None
-    """The fixed UTC offset configured on the lock, or None.
+    """The fixed UTC offset reported by the cloud for the lock, or None.
 
     Reported by the cloud API in signed quarter-hour increments from UTC
-    (e.g. ``-20`` for UTC-05:00). Because this is a fixed offset without
-    daylight saving time rules, it represents the lock's standard-time offset
-    configured during commissioning. Returns ``None`` when unavailable,
-    invalid, or for Schlage Sense (``be479``) and bridged locks (locks with
-    :attr:`related_devices`), where the Schlage app discards the cloud value.
+    (e.g. ``-20`` for UTC-05:00). This is a fixed offset as reported by the
+    cloud and may or may not include daylight saving time. Do not pass this
+    value to :meth:`pyschlage.code.TemporarySchedule.from_aware` or
+    :meth:`~pyschlage.code.TemporarySchedule.to_aware` (or use it for
+    :class:`LockSchedule`), because the lock's clock follows DST and a fixed
+    offset can be off by an hour part of the year; use a
+    :class:`zoneinfo.ZoneInfo` for the lock's location instead. Returns
+    ``None`` when unavailable, invalid, or for Schlage Sense (``be479``) and
+    bridged locks (locks with non-empty ``relatedDevices``), where the Schlage
+    app discards the cloud value.
     """
 
     role: str | None = None

@@ -210,6 +210,12 @@ class TestLock:
         lock_json["attributes"]["timezone"] = -20
         assert Lock.from_json(mock_auth, lock_json).timezone is None
 
+        # Non-empty raw relatedDevices suppresses even if entries are malformed.
+        lock_json["relatedDevices"] = [{}]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.related_devices == []
+        assert lock.timezone is None
+
     @pytest.mark.parametrize(
         ("raw_length", "want_length"),
         [

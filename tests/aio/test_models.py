@@ -142,6 +142,11 @@ class TestLock:
         wifi_lock_json["attributes"]["timezone"] = -20
         assert Lock.from_json(wifi_lock_json).timezone is None
 
+        wifi_lock_json["relatedDevices"] = [{}]
+        lock = Lock.from_json(wifi_lock_json)
+        assert lock.related_devices == []
+        assert lock.timezone is None
+
     def test_get_diagnostics(self, wifi_lock_json: dict[str, Any]) -> None:
         diagnostics = Lock.from_json(wifi_lock_json).get_diagnostics()
         assert diagnostics["name"] == "Door Lock"
