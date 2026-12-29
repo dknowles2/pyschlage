@@ -29,6 +29,7 @@ WKD = Arrive, Selene = Gainsborough/Schlage Selene.
   - [Notifications](#notifications)
   - [Auto-lock times](#auto-lock-times)
   - [Scheduled locking](#scheduled-locking)
+  - [Dual-door linked locks and Sense bridge linking](#dual-door-linked-locks-and-sense-bridge-linking)
   - [Push updates](#push-updates)
 - [Bluetooth LE](#bluetooth-le)
   - [GATT profile](#gatt-profile)
@@ -306,7 +307,7 @@ These are the `attributes` keys that the app reads, and the
 | `SAT` | str | `_sat` |
 | `deviceUid` | str | `device_uid` |
 | `doorState` | `DoorState` enum | `door_state` |
-| `dualDoorComm` | object | — |
+| `dualDoorComm` | object | `dual_door` |
 | `keypadFirmwareVersion` | str | `keypad_firmware_version` |
 | `lastTalkedTime` | ISO 8601 str | — |
 | `lockAndLeaveEnabled` | int (bool) | `lock_and_leave_enabled` |
@@ -417,7 +418,7 @@ differently):
 | `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0, and the `clearhistory` `data` shape is inferred/unverified (no factory method in 8.2.0). |
 | `updatelockdatetime` | `pyschlage` uses this for non-WiFi (bridged Sense) locks. Not supported on WiFi locks. |
 | `updatelockfirmware` | |
-| `linklock` / `unlinklock` | Dual-door pairing. |
+| `linklock` / `unlinklock` | Sense WiFi Bridge (`br400`) <-> Sense (`be479`) lock pairing (**not** dual-door). `pyschlage` uses both. |
 | `pinglock` / `pingbridge` | `pyschlage` uses both (`data: {}`). HTTP 2xx = reachable, HTTP 504 = disconnected. |
 | `fwupdatebridge` | |
 | `deletebridge` | |
@@ -943,6 +944,121 @@ it polls `GET devices/{id}` after 5 s, up to 3 times every 5 s, until
 - **Timezone**: `ScheduleParam` carries no timezone field; `startHour` and
   `startMinute` are plain local wall-clock times evaluated on the lock against
   its configured `attributes.timezone`.
+
+### Dual-door linked locks and Sense bridge linking
+
+Two distinct features are easy to confuse because of naming:
+
+1. **`relatedDevices` and `linklock`/`unlinklock`** are strictly for pairing a
+   **Schlage Sense (`be479`)** lock with a **Sense WiFi Bridge (`br400`)**.
+   Zero dual-door classes in the app read or write `relatedDevices`,
+   `linklock`, or `unlinklock`.
+2. **Dual-door linked locks** are a **Selene** feature carried in
+   `attributes.dualDoorComm` and updated via `PUT devices/{deviceId}`.
+
+#### Sense WiFi Bridge (`relatedDevices`, `linklock`, `unlinklock`)
+
+`SenseDevice` (`com.allegion.leopard.model.lock.data.SenseDevice`) and
+`WebBridge` (`com.allegion.leopard.model.lock.data.WebBridge`) both expose
+`@SerializedName("relatedDevices")` as `List<SenseDevice>` (there is no
+separate `RelatedDevice` class in the app):
+
+- On a Sense lock (`be479`), `relatedDevices` contains the paired bridge
+  (`br400`); `SenseDevice.isRemote()` falls through to `hasRelatedDevices()`
+  and `isBle()` falls through to `!hasRelatedDevices()`.
+- On a bridge (`br400`), `relatedDevices` holds up to 2 linked Sense locks.
+- `pyschlage` exposes `relatedDevices` as `Lock.related_devices`
+  (`list[RelatedDevice]`, holding `device_id`, `device_type`, `name`,
+  `physical_id`, and `role`).
+
+Bridge pairing commands are sent to the **bridge's** device ID via
+`POST devices/{bridge_deviceId}/commands` (`CloudApi.linkLockToBridgeRx` /
+`CloudApi.unlinkLockToBridge`):
+
+- **`linklock`**:
+
+  ```json
+  {
+    "name": "linklock",
+    "data": {
+      "deviceId": "<lockId>",
+      "devicetypeId": "<DeviceType>",
+      "physicalId": "<macAddress>",
+      "macAddress": "<macAddress>",
+      "CAT": "<cat>",
+      "SAT": "<sat>",
+      "userId": "<ownerUserId>"
+    }
+  }
+  ```
+
+- **`unlinklock`**:
+
+  ```json
+  {
+    "name": "unlinklock",
+    "data": {
+      "deviceId": "<lockId>",
+      "devicetypeId": "<DeviceType>",
+      "physicalId": "<macAddress>",
+      "macAddress": "<macAddress>",
+      "userId": "<ownerUserId>"
+    }
+  }
+  ```
+
+`CloudApiService` passes `senseDevice.ownerLockUser().getUserId()` as `userId`
+and the lock's MAC address for both `physicalId` and `macAddress`. When
+`lock.users` contains no owner entry, `pyschlage` falls back to the
+authenticated caller's user ID. After `unlinklock`,
+`CloudApiService.unlinkLockWithBridge` also sends a follow-up
+`PUT devices/{lockId}` clearing attributes down to `modelName`, `serialNumber`,
+`macAddress`, `deviceUid`, `sat`, and `cat`; `pyschlage` only sends the
+`unlinklock` command and does not wipe attributes.
+
+#### Selene dual-door linked locks (`attributes.dualDoorComm`)
+
+Dual-door pairing and unpairing are **BLE-only** (`BleDualDoorPairing`,
+`BleDualDoorUnpairing`, `LockAction.Command.DUAL_DOOR_UNPAIR`) — there is no
+cloud link/unlink command for dual-door locks.
+
+In cloud/WiFi responses, `SenseDeviceAttributes` deserializes
+`@SerializedName("dualDoorComm")` (`com.allegion.leopard.model.dual_door.DualDoorComm`,
+annotated `@Exclude` so it is omitted when serializing `SenseDevice`):
+
+| Field | Type | `DualDoorConfig` field |
+| --- | --- | --- |
+| `pairingStatus` | bool | `paired` |
+| `linkedDevMacAddr` | str | `linked_device_mac_address` |
+| `config` | int (3-bit bitmask) | `unlock_together` (`1`), `lock_together` (`2`), `deadlock_together` (`4`) |
+
+Over BLE, the app uses separate `@Exclude` fields (`pairedLockStatus` as `0`/`1`,
+`pairedLockMacAddress`, `dualDoorConfig` with the same bitmask). To locate the
+peer lock in the account, `LockSettingsViewModel.isMacAddressMatched()` matches
+`linkedDevMacAddr` against other Selene locks' `attributes.deviceUid` (WiFi,
+stripping `:` case-insensitively) or `attributes.macAddress` (BLE).
+
+UI gating (`LockSettingsViewModel.shouldShowLinkedLock`): always enabled on
+Selene Secure (`gselsec*`, `sselsec*`); shown on Selene Entrance (`gselent*`,
+`sselent*`) only when already paired.
+
+Updating the dual-door synchronization options uses `PUT devices/{deviceId}`
+(`LockFobApi.updateLinkedLock` with `UpdateLikedLockRequest` — sic, typo in
+the app's class name):
+
+```json
+{
+  "attributes": {
+    "dualDoorComm": {
+      "config": 7
+    }
+  }
+}
+```
+
+The response is the full updated `SenseDevice` document. `pyschlage` exposes
+this as `Lock.set_dual_door_config()` (sync) and
+`pyschlage.aio.Schlage.set_dual_door_config()` (async).
 
 ### Push updates
 

@@ -16,8 +16,10 @@ from ..device import (
     OperatingMode,
 )
 from ..lock import (
+    DualDoorConfig,
     LockSchedule,
     LockStateMetadata,
+    RelatedDevice,
     SupportedFeatures,
     auto_lock_times_for,
     determine_last_changed_by,
@@ -182,6 +184,17 @@ class Lock:
 
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
+
+    related_devices: list[RelatedDevice] = field(default_factory=list)
+    """Related devices associated with this lock.
+
+    Used by Schlage Sense (``be479``) locks and Sense WiFi Bridges
+    (``br400``) to link a Sense lock to its bridge; not used for Selene
+    dual-door linking.
+    """
+
+    dual_door: DualDoorConfig | None = None
+    """Dual-door linked-lock configuration reported by Selene locks, or None."""
 
     users: dict[str, User] = field(default_factory=dict)
     """Users with access to this lock, keyed by their ID."""

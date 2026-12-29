@@ -54,6 +54,30 @@ class ScheduleParamJson(TypedDict, total=False):
     disabled: int
 
 
+class DualDoorCommJson(TypedDict, total=False):
+    """The ``attributes.dualDoorComm`` map of a Selene lock.
+
+    :meta private:
+    """
+
+    pairingStatus: bool | int
+    linkedDevMacAddr: str | None
+    config: int
+
+
+class RelatedDeviceJson(TypedDict, total=False):
+    """A related device entry in ``relatedDevices`` (Sense <-> Bridge).
+
+    :meta private:
+    """
+
+    deviceId: str
+    devicetypeId: str
+    name: str
+    physicalId: str
+    role: str | None
+
+
 class LockAttributesJson(TypedDict, total=False):
     """The ``attributes`` map of a lock.
 
@@ -81,6 +105,7 @@ class LockAttributesJson(TypedDict, total=False):
     maxUserCodes: int
     batteryLowState: int
     doorState: int
+    dualDoorComm: DualDoorCommJson | None
     alarmSelection: int
     alarmSensitivity: int
     opMode: int
@@ -104,6 +129,7 @@ class LockJson(TypedDict):
     modelName: NotRequired[str]
     connected: NotRequired[bool]
     users: NotRequired[list[dict[str, Any]]]
+    relatedDevices: NotRequired[list[Any]]
     CAT: NotRequired[str]
     SAT: NotRequired[str]
 

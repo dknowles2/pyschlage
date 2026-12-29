@@ -357,3 +357,27 @@ class TestCredential:
             fob_id="A1B2C3D4E5F67890ABCDEF1234567890",
         )
         assert Lock.credential_for_log(log, [cred]) is cred
+
+    def test_related_devices_and_dual_door_fields(
+        self, ble_lock_json: dict[str, Any], wifi_lock_json: dict[str, Any]
+    ) -> None:
+        from pyschlage.aio import DualDoorConfig, RelatedDevice
+
+        ble_lock = Lock.from_json(ble_lock_json)
+        assert ble_lock.related_devices == [RelatedDevice(device_id="__bridge_uuid__")]
+        assert ble_lock.dual_door is None
+
+        wifi_lock_json["attributes"]["dualDoorComm"] = {
+            "pairingStatus": True,
+            "linkedDevMacAddr": "11:22:33:44:55:66",
+            "config": 6,
+        }
+        wifi_lock = Lock.from_json(wifi_lock_json)
+        assert wifi_lock.related_devices == []
+        assert wifi_lock.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="11:22:33:44:55:66",
+            unlock_together=False,
+            lock_together=True,
+            deadlock_together=True,
+        )
