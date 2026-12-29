@@ -1163,6 +1163,134 @@ class TestMaintenance:
         with pytest.raises(NotAuthorizedError, match="denied"):
             await schlage.ping_bridge("__bridge_uuid__")
 
+    async def test_clear_logs_sense_command_error(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 500, "message": "Clear failed"}}
+        )
+        with pytest.raises(UnknownError, match="Clear failed") as exc:
+            await schlage.clear_logs(ble_lock_snapshot)
+        assert exc.value.status_code == 500
+
+    async def test_update_lock_datetime_command_error(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 503, "message": "Bridge busy"}}
+        )
+        with pytest.raises(UnknownError, match="Bridge busy") as exc:
+            await schlage.update_lock_datetime(ble_lock_snapshot)
+        assert exc.value.status_code == 503
+
+    async def test_ping_lock_command_error_504_returns_false(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 504, "message": "Timeout"}}
+        )
+        assert await schlage.ping_lock(wifi_lock_snapshot) is False
+
+    async def test_ping_lock_command_error_non_504_raises(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 500, "message": "Ping failed"}}
+        )
+        with pytest.raises(UnknownError, match="Ping failed") as exc:
+            await schlage.ping_lock(wifi_lock_snapshot)
+        assert exc.value.status_code == 500
+
+    async def test_ping_bridge_command_error_504_returns_false(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 504, "message": "Timeout"}}
+        )
+        assert await schlage.ping_bridge("__bridge_uuid__") is False
+
+    async def test_ping_bridge_command_error_non_504_raises(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+    ) -> None:
+        transport.returns(
+            {"result": None, "error": {"statusCode": 500, "message": "Bridge error"}}
+        )
+        with pytest.raises(UnknownError, match="Bridge error") as exc:
+            await schlage.ping_bridge("__bridge_uuid__")
+        assert exc.value.status_code == 500
+
+    async def test_access_code_command_errors(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        access_code_json: dict[str, Any],
+    ) -> None:
+        err = {"result": None, "error": {"statusCode": 409, "message": "Duplicate"}}
+        code = AccessCode.from_json(
+            access_code_json,
+            device_id=wifi_lock_snapshot.device_id,
+            device_type=wifi_lock_snapshot.device_type,
+        )
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Duplicate") as exc:
+            await schlage.add_access_code(
+                wifi_lock_snapshot, NewAccessCode(name="Guest", code="1234")
+            )
+        assert exc.value.status_code == 409
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Duplicate"):
+            await schlage.update_access_code(code)
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Duplicate"):
+            await schlage.delete_access_code(code)
+
+    async def test_credential_command_errors(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        credential_json: dict[str, Any],
+    ) -> None:
+        err = {"result": None, "error": {"statusCode": 500, "message": "Fob error"}}
+        cred = Credential.from_json(
+            credential_json,
+            device_id=wifi_lock_snapshot.device_id,
+            device_type=wifi_lock_snapshot.device_type,
+        )
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Fob error") as exc:
+            await schlage.update_credential(cred)
+        assert exc.value.status_code == 500
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Fob error"):
+            await schlage.delete_credential(cred)
+
+        transport.returns(err)
+        with pytest.raises(UnknownError, match="Fob error"):
+            await schlage.delete_all_credentials(wifi_lock_snapshot)
+
 
 class TestDualDoorAndBridge:
     async def test_set_dual_door_config(

@@ -15,7 +15,7 @@ from pyschlage.code import (
     TemporarySchedule,
 )
 from pyschlage.device import Device
-from pyschlage.exceptions import InvalidCodeError, NotAuthenticatedError
+from pyschlage.exceptions import InvalidCodeError, NotAuthenticatedError, UnknownError
 from pyschlage.notification import Notification
 
 
@@ -790,3 +790,31 @@ class TestTemporarySchedule:
         )
         with pytest.raises(ValueError, match="does not exist"):
             gap_end.to_aware(ny)
+
+
+def test_access_code_save_command_error(access_code: AccessCode, mock_auth: Mock):
+    mock_auth.request.return_value = Mock(
+        json=Mock(
+            return_value={
+                "result": None,
+                "error": {"statusCode": 409, "message": "Duplicate code"},
+            }
+        )
+    )
+    with pytest.raises(UnknownError, match="Duplicate code") as exc_info:
+        access_code.save()
+    assert exc_info.value.status_code == 409
+
+
+def test_access_code_delete_command_error(access_code: AccessCode, mock_auth: Mock):
+    mock_auth.request.return_value = Mock(
+        json=Mock(
+            return_value={
+                "result": None,
+                "error": {"statusCode": 500, "message": "Delete code failed"},
+            }
+        )
+    )
+    with pytest.raises(UnknownError, match="Delete code failed") as exc_info:
+        access_code.delete()
+    assert exc_info.value.status_code == 500

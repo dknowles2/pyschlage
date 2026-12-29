@@ -2242,6 +2242,94 @@ class TestMaintenance:
         with pytest.raises(UnknownError, match="boom"):
             wifi_lock.ping()
 
+    def test_clear_logs_sense_command_error(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 500, "message": "Clear failed"},
+                }
+            )
+        )
+        with pytest.raises(UnknownError, match="Clear failed") as exc_info:
+            ble_lock.clear_logs()
+        assert exc_info.value.status_code == 500
+
+    def test_update_datetime_sense_command_error(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 503, "message": "Bridge busy"},
+                }
+            )
+        )
+        with pytest.raises(UnknownError, match="Bridge busy") as exc_info:
+            ble_lock.update_datetime()
+        assert exc_info.value.status_code == 503
+
+    def test_ping_command_error_504_returns_false(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 504, "message": "Timeout"},
+                }
+            )
+        )
+        assert wifi_lock.ping() is False
+
+    def test_ping_command_error_non_504_raises(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 500, "message": "Ping failed"},
+                }
+            )
+        )
+        with pytest.raises(UnknownError, match="Ping failed") as exc_info:
+            wifi_lock.ping()
+        assert exc_info.value.status_code == 500
+
+    def test_ping_ignores_zero_status_empty_message_error(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 0, "message": ""},
+                }
+            )
+        )
+        assert wifi_lock.ping() is True
+
+    def test_delete_all_credentials_command_error(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 500, "message": "Delete all failed"},
+                }
+            )
+        )
+        with pytest.raises(UnknownError, match="Delete all failed") as exc_info:
+            wifi_lock.delete_all_credentials()
+        assert exc_info.value.status_code == 500
+
     def test_ping_propagates_not_authorized(
         self, mock_auth: Mock, wifi_lock: Lock
     ) -> None:

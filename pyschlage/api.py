@@ -88,7 +88,8 @@ class Schlage:
         :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
         """
         try:
-            send(self._auth, request.ping_bridge(bridge_device_id))
+            resp = send(self._auth, request.ping_bridge(bridge_device_id))
+            check_command_error(_response_json_or_none(resp), "Failed to ping bridge")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
                 return False
