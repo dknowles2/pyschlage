@@ -1008,6 +1008,38 @@ class TestCredentials:
             ),
         ]
 
+    async def test_delete_all_access_codes_wifi(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.delete_all_access_codes(wifi_lock_snapshot)
+        assert transport.request == request.delete_all_access_codes("__wifi_uuid__")
+
+    async def test_delete_all_access_codes_sense_raises(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="WiFi locks"):
+            await schlage.delete_all_access_codes(ble_lock_snapshot)
+        assert transport.requests == []
+
+    async def test_delete_all_access_codes_command_error(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.responses.append(
+            {"error": {"statusCode": 500, "message": "Device offline"}}
+        )
+        with pytest.raises(UnknownError, match="Device offline") as exc_info:
+            await schlage.delete_all_access_codes(wifi_lock_snapshot)
+        assert exc_info.value.status_code == 500
+
 
 class TestMaintenance:
     async def test_clear_logs_wifi(

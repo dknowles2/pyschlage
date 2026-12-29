@@ -1827,6 +1827,31 @@ class Lock(Device):
         code._device = self
         code.save()
 
+    def delete_all_access_codes(self) -> None:
+        """Deletes all access codes from this lock.
+
+        Only supported on WiFi locks. Non-WiFi (bridged Sense) locks do not
+        support the ``deleteallaccesscodes`` remote command.
+
+        :raise ValueError: When called on a non-WiFi lock.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._is_wifi_lock():
+            raise ValueError(
+                "Deleting all access codes is only supported on WiFi locks."
+            )
+        if not self._auth:
+            raise NotAuthenticatedError
+        resp = send(self._auth, request.delete_all_access_codes(self.device_id))
+        check_command_error(
+            response_json_or_none(resp), "Failed to delete all access codes"
+        )
+        if self.access_codes is not None:
+            self.access_codes.clear()
+
     def set_beeper(self, enabled: bool):
         """Sets the beeper_enabled setting.
 

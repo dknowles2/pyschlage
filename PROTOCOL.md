@@ -464,7 +464,7 @@ differently):
 | `addaccesscode` | `pyschlage` uses this. |
 | `updateaccesscode` | `pyschlage` uses this. |
 | `deleteaccesscode` | `pyschlage` uses this. |
-| `deleteallaccesscodes` | |
+| `deleteallaccesscodes` | `pyschlage` uses this on WiFi locks (`data: {"deviceId": id}`). Unsupported on Sense bridged locks (`SenseRemoteDeviceService` rejects it). |
 | `gethistory` | |
 | `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0, and the `clearhistory` `data` shape is inferred/unverified (no factory method in 8.2.0). |
 | `updatelockdatetime` | `pyschlage` uses this for non-WiFi (bridged Sense) locks. Not supported on WiFi locks. |

@@ -105,6 +105,17 @@ class TestMaintenanceRequests:
         req = request.delete_logs("__device_uuid__")
         assert req == request.Request("delete", "devices/__device_uuid__/logs")
 
+    def test_delete_all_access_codes(self) -> None:
+        req = request.delete_all_access_codes("__device_uuid__")
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            json={
+                "name": "deleteallaccesscodes",
+                "data": {"deviceId": "__device_uuid__"},
+            },
+        )
+
     def test_clear_history(self) -> None:
         req = request.clear_history("__device_uuid__", cat="__cat__", user_id="__uid__")
         assert req == request.Request(

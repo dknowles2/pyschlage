@@ -37,6 +37,9 @@ CLEAR_HISTORY = "clearhistory"
 DELETE_ACCESS_CODE = "deleteaccesscode"
 """Command that deletes an access code from a lock."""
 
+DELETE_ALL_ACCESS_CODES = "deleteallaccesscodes"
+"""Command that deletes all access codes from a WiFi lock."""
+
 DELETE_ALL_FOBS = "deleteallfobs"
 """Command that deletes all key fob credentials from a lock."""
 
@@ -310,6 +313,14 @@ def delete_logs(device_id: str) -> Request:
     :meta private:
     """
     return Request("delete", f"devices/{device_id}/logs")
+
+
+def delete_all_access_codes(device_id: str) -> Request:
+    """Returns a request that deletes all access codes from a WiFi lock.
+
+    :meta private:
+    """
+    return send_command(device_id, DELETE_ALL_ACCESS_CODES, {"deviceId": device_id})
 
 
 def clear_history(device_id: str, *, cat: str, user_id: str) -> Request:

@@ -2030,6 +2030,69 @@ class TestScheduledLocking:
         lock.delete_all_credentials()
         assert lock.credentials == {}
 
+    def test_delete_all_access_codes(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        ble_lock_json: dict[str, Any],
+        access_code_json: dict[str, Any],
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        with pytest.raises(ValueError, match="WiFi locks"):
+            ble_lock.delete_all_access_codes()
+        with pytest.raises(ValueError, match="WiFi locks"):
+            Lock().delete_all_access_codes()
+        mock_auth.request.assert_not_called()
+
+        with pytest.raises(NotAuthenticatedError):
+            Lock(device_type="be489wifi").delete_all_access_codes()
+
+        lock = Lock.from_json(mock_auth, lock_json)
+        mock_auth.request.return_value = Mock(json=Mock(side_effect=ValueError))
+        # Works when access_codes has not been fetched yet and body is empty.
+        lock.delete_all_access_codes()
+        assert lock.access_codes is None
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "devices/__wifi_uuid__/commands",
+            json={
+                "data": {"deviceId": "__wifi_uuid__"},
+                "name": "deleteallaccesscodes",
+            },
+        )
+
+        # Clears cached access_codes dict when populated.
+        mock_auth.request.reset_mock()
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[access_code_json])),
+            Mock(json=Mock(return_value={})),
+        ]
+        lock.refresh_access_codes()
+        assert lock.access_codes
+        lock.delete_all_access_codes()
+        assert lock.access_codes == {}
+
+        # Command error in HTTP 200 body raises UnknownError and preserves cache.
+        mock_auth.request.reset_mock()
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[access_code_json])),
+            Mock(
+                json=Mock(
+                    return_value={
+                        "error": {"statusCode": 500, "message": "Device offline"}
+                    }
+                )
+            ),
+        ]
+        lock.refresh_access_codes()
+        assert lock.access_codes
+        with pytest.raises(UnknownError, match="Device offline") as exc_info:
+            lock.delete_all_access_codes()
+        assert exc_info.value.status_code == 500
+        assert lock.access_codes != {}
+
     def test_find_credential_and_credential_for_log(
         self,
         mock_auth: Mock,
