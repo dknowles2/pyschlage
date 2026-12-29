@@ -375,7 +375,8 @@ is UTC-04:00. During BLE commissioning (`BleCommission`), the app computes
 (standard-time) offset and writes it via lock config group attribute `20`
 (`SET_TIMEZONE`) alongside DST transition times; BLE reads use attribute `21`
 (`REQUEST_TIME_ZONE`). The cloud value is a fixed offset that may or may not
-include DST (e.g. a live `be489wifi` in US Eastern reported `-16`). Because
+include DST (e.g. a live `be489wifi` reported `-16` = UTC-04:00, which could
+be EDT or AST). Because
 the lock's clock follows DST, `Lock.timezone` must not be passed to
 `TemporarySchedule.from_aware()` / `to_aware()` or used for `LockSchedule`;
 use a `zoneinfo.ZoneInfo` for the lock's location instead.
