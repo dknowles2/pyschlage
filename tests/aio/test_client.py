@@ -1492,6 +1492,53 @@ class TestSharingAndUsers:
             await schlage.delete_invitation(bad)
         assert transport.requests == []
 
+    async def test_accept_invitation(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        lock_json: dict[str, Any],
+    ) -> None:
+        transport.returns(lock_json)
+        lock = await schlage.accept_invitation("  secret-invite-token  ")
+        assert isinstance(lock, Lock)
+        assert lock.device_id == lock_json["deviceId"]
+        assert lock.name == lock_json["name"]
+        assert transport.requests == [request.accept_invitation("secret-invite-token")]
+
+    @pytest.mark.parametrize("bad_token", ["", "   ", None, 123])
+    async def test_accept_invitation_invalid(
+        self, schlage: Schlage, transport: FakeTransport, bad_token: Any
+    ) -> None:
+        with pytest.raises(ValueError, match="token"):
+            await schlage.accept_invitation(bad_token)
+        assert transport.requests == []
+
+    async def test_accept_invitation_sparse_response_fetches_lock(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        lock_json: dict[str, Any],
+    ) -> None:
+        transport.returns({"deviceId": "__wifi_uuid__"}, lock_json)
+        lock = await schlage.accept_invitation("secret-invite-token")
+        assert isinstance(lock, Lock)
+        assert lock.device_id == "__wifi_uuid__"
+        assert lock.name == lock_json["name"]
+        assert transport.requests == [
+            request.accept_invitation("secret-invite-token"),
+            request.get_lock("__wifi_uuid__"),
+        ]
+
+    @pytest.mark.parametrize("bad_body", [None, "ok", [], {}, {"deviceId": "   "}])
+    async def test_accept_invitation_unexpected_response(
+        self, schlage: Schlage, transport: FakeTransport, bad_body: Any
+    ) -> None:
+        transport.returns(bad_body)
+        with pytest.raises(
+            UnknownError, match="Unexpected response accepting invitation"
+        ):
+            await schlage.accept_invitation("secret-invite-token")
+
     async def test_update_lock_user(
         self,
         schlage: Schlage,
