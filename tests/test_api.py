@@ -341,3 +341,38 @@ def test_accept_invitation_invalid(mock_auth: mock.Mock, bad_token: Any) -> None
     with pytest.raises(ValueError, match="token"):
         schlage.accept_invitation(bad_token)
     mock_auth.request.assert_not_called()
+
+
+def test_accept_invitation_sparse_response_fetches_lock(
+    mock_auth: mock.Mock, lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.side_effect = [
+        mock.Mock(json=mock.Mock(return_value={"deviceId": "__wifi_uuid__"})),
+        mock.Mock(json=mock.Mock(return_value=lock_json)),
+    ]
+
+    lock = schlage.accept_invitation("secret-invite-token")
+
+    assert isinstance(lock, Lock)
+    assert lock.device_id == "__wifi_uuid__"
+    assert lock.name == lock_json["name"]
+    mock_auth.request.assert_has_calls(
+        [
+            mock.call(
+                "post", "devices", json={"invitationToken": "secret-invite-token"}
+            ),
+            mock.call("get", "devices/__wifi_uuid__"),
+        ]
+    )
+
+
+@pytest.mark.parametrize("bad_body", [None, "ok", [], {}, {"deviceId": "   "}])
+def test_accept_invitation_unexpected_response(
+    mock_auth: mock.Mock, bad_body: Any
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(json=mock.Mock(return_value=bad_body))
+
+    with pytest.raises(UnknownError, match="Unexpected response accepting invitation"):
+        schlage.accept_invitation("secret-invite-token")

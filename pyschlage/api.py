@@ -11,7 +11,7 @@ from . import request
 from .auth import Auth
 from .common import send
 from .exceptions import UnknownError
-from .invitation import Invitation
+from .invitation import Invitation, parse_accepted_invitation
 from .lock import (
     Lock,
     check_command_error,
@@ -202,16 +202,22 @@ class Schlage:
         """Accepts a lock sharing invitation using its invitation token.
 
         Sends ``POST devices`` with ``{"invitationToken": token}`` and returns
-        the newly added :class:`~pyschlage.lock.Lock`.
+        the newly added :class:`~pyschlage.lock.Lock`. If the response omits
+        full device attributes, fetches the lock with ``GET devices/{id}``.
 
         :param token: Invitation token received from the lock owner.
         :type token: str
         :rtype: pyschlage.lock.Lock
         :raise ValueError: When ``token`` is blank.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
-        :raise pyschlage.exceptions.UnknownError: On other errors.
+        :raise pyschlage.exceptions.UnknownError: On other errors or an
+            unexpected response body.
         """
         if not isinstance(token, str) or not token.strip():
             raise ValueError("token must be a non-empty string")
         response = send(self._auth, request.accept_invitation(token.strip()))
-        return Lock.from_json(self._auth, response.json())
+        body = _response_json_or_none(response)
+        device_id, is_complete = parse_accepted_invitation(body)
+        if not is_complete:
+            body = send(self._auth, request.get_lock(device_id)).json()
+        return Lock.from_json(self._auth, body)

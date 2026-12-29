@@ -9,8 +9,32 @@ from typing import Any, TypedDict, cast
 from . import payload, request
 from .auth import Auth
 from .common import Mutable, fromisoformat, send
-from .exceptions import NotAuthenticatedError
+from .exceptions import NotAuthenticatedError, UnknownError
 from .user import normalize_assignable_role
+
+
+def parse_accepted_invitation(body: Any) -> tuple[str, bool]:
+    """Validates a ``POST devices`` accept-invitation response body.
+
+    Returns ``(device_id, is_complete_lock)``, where ``is_complete_lock`` is
+    ``True`` when ``body`` has the required keys for :func:`lock_fields`
+    (``deviceId``, ``name``, ``devicetypeId``, and a ``dict`` ``attributes``).
+
+    :raise pyschlage.exceptions.UnknownError: When ``body`` is not a dict or
+        does not contain a non-empty string ``deviceId``.
+    :meta private:
+    """
+    if not isinstance(body, dict):
+        raise UnknownError("Unexpected response accepting invitation")
+    device_id = body.get("deviceId")
+    if not isinstance(device_id, str) or not device_id.strip():
+        raise UnknownError("Unexpected response accepting invitation: missing deviceId")
+    is_complete = (
+        isinstance(body.get("name"), str)
+        and isinstance(body.get("devicetypeId"), str)
+        and isinstance(body.get("attributes"), dict)
+    )
+    return device_id.strip(), is_complete
 
 
 def _optional_str(value: Any) -> str | None:

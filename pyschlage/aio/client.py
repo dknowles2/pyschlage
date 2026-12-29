@@ -23,7 +23,7 @@ from ..firmware import (
     parse_firmware_manifest,
     validate_firmware_update_args,
 )
-from ..invitation import invitation_to_json
+from ..invitation import invitation_to_json, parse_accepted_invitation
 from ..lock import (
     LockSchedule,
     access_code_limit,
@@ -277,19 +277,24 @@ class Schlage:
         """Accepts a lock sharing invitation using its invitation token.
 
         Sends ``POST devices`` with ``{"invitationToken": token}`` and returns
-        the newly added :class:`~pyschlage.aio.Lock`.
+        the newly added :class:`~pyschlage.aio.Lock`. If the response omits
+        full device attributes, fetches the lock with :meth:`get_lock`.
 
         :param token: Invitation token received from the lock owner.
         :type token: str
         :rtype: pyschlage.aio.Lock
         :raise ValueError: When ``token`` is blank.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
-        :raise pyschlage.exceptions.UnknownError: On other errors.
+        :raise pyschlage.exceptions.UnknownError: On other errors or an
+            unexpected response body.
         """
         if not isinstance(token, str) or not token.strip():
             raise ValueError("token must be a non-empty string")
-        resp = await self._transport.send(request.accept_invitation(token.strip()))
-        return Lock.from_json(resp)
+        body = await self._transport.send(request.accept_invitation(token.strip()))
+        device_id, is_complete = parse_accepted_invitation(body)
+        if not is_complete:
+            return await self.get_lock(device_id)
+        return Lock.from_json(body)
 
     async def update_lock_user(
         self,

@@ -1239,10 +1239,14 @@ already-encoded path segments; `pyschlage` encodes IDs with
 - `POST devices` (`DeviceApi.add(AcceptInvite)` /
   `DeviceApi.addLockWithInviteRx(AcceptInvite)`) — accepts an invitation and
   adds the shared lock to the authenticated account. The request body is
-  `{"invitationToken": "<token>"}`, and the response is the full `SenseDevice`
-  document for the shared lock. `pyschlage` exposes this as
-  `Schlage.accept_invitation()` (sync) and
-  `pyschlage.aio.Schlage.accept_invitation()` (async).
+  `{"invitationToken": "<token>"}`. The Retrofit interface declares a
+  `SenseDevice` response, though `DeviceApiService.add()` / `addLockRx()` only
+  read `deviceId` from it and immediately follow up with `PUT devices/{id}`
+  (`patchLock`) to set the lock's local nickname (`{"name": "<nickname>"}`).
+  `pyschlage` exposes `POST devices` as `Schlage.accept_invitation()` (sync)
+  and `pyschlage.aio.Schlage.accept_invitation()` (async) without renaming the
+  lock (see #738 for lock rename support), falling back to `GET devices/{id}`
+  if the `POST` response omits full device attributes.
 
 `Invite` response fields (all strings on the wire, defaulted to `""` in the
 app):
