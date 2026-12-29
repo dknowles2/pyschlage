@@ -2,6 +2,7 @@
 
 from .api import Schlage
 from .auth import Auth
+from .bridge import Bridge
 from .credential import Credential, CredentialType
 from .device import AsyncCommandResponse
 from .firmware import Firmware
@@ -11,6 +12,7 @@ from .lock import DualDoorConfig, Lock, LockSchedule, RelatedDevice
 __all__ = (
     "AsyncCommandResponse",
     "Auth",
+    "Bridge",
     "Credential",
     "CredentialType",
     "DualDoorConfig",

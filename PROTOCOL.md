@@ -1200,6 +1200,75 @@ authenticated caller's user ID. After `unlinklock`,
 `macAddress`, `deviceUid`, `sat`, and `cat`; `pyschlage` only sends the
 `unlinklock` command and does not wipe attributes.
 
+#### Sense WiFi Bridge (`br400`) discovery and management
+
+Verified from Schlage Home 8.2.0 (`DeviceApi`, `CloudApi`, `CloudApiService`,
+`WebBridge`, `WebBridgeAttributeGroup`, `WFAChangeNamePresenter`,
+`WifiAdapterSettingsPresenter`, `BridgeFirmwareUpdateUtilityRx`,
+`RemoteCommand`).
+
+Endpoints:
+
+- `GET devices?devicetypeId=br400` (`DeviceApi.getBridges` / `getBridgesRx`) —
+  returns a JSON array of `WebBridge` objects. Exposed as `Schlage.bridges()`
+  (sync) and `pyschlage.aio.Schlage.get_bridges()` (async).
+- `GET devices/{bridgeDeviceId}` (`DeviceApi.getBridgeRx` /
+  `CloudApi.getBridgeByDeviceId`) — returns a single `WebBridge` object.
+  Exposed as `Bridge.refresh()` (sync) and `pyschlage.aio.Schlage.get_bridge()`
+  (async).
+- `PUT devices/{bridgeDeviceId}` (`CloudApi.updateBridge` /
+  `CloudApi.updateTheBridgeName`) — renames or updates a bridge. In the app,
+  `WFAChangeNamePresenter` sends the modified `WebBridge` object via
+  `CloudApi.updateBridge`, which returns `WebBridge` (`updateTheBridgeName` is
+  an unused Retrofit declaration returning `RemoteCommandResponse`).
+  `pyschlage` sends `{"name": "<newName>"}` via `Bridge.set_name()` (sync) and
+  `pyschlage.aio.Schlage.set_bridge_name()` (async).
+- `POST devices/{bridgeDeviceId}/commands` with `name: "fwupdatebridge"`
+  (`CloudApi.updateBridgeFirmware`, `RemoteCommand.updateBridgeFirmware`) —
+  synchronous command (no `?async=true`) triggering a bridge firmware update:
+
+  ```json
+  {
+    "name": "fwupdatebridge",
+    "data": {
+      "firmwareVersionURL": "<manifestSelfHref>",
+      "userId": "<ownerUserId>"
+    }
+  }
+  ```
+
+  `BridgeFirmwareUpdateUtilityRx` reads `userId` from `bridge.users[0]`;
+  `pyschlage` prefers an `"owner"` entry in `bridge.users`, falling back to
+  the first user and then the authenticated caller's `user_id`. Firmware
+  manifests for `br400` use `GET firmware/sensegateway?v=3&page=1&sni=1`.
+  Exposed as `Bridge.get_available_firmware()` / `Bridge.update_firmware()`
+  (sync) and `pyschlage.aio.Schlage.get_available_firmware()` /
+  `update_bridge_firmware()` (async).
+- `POST devices/{bridgeDeviceId}/commands` with `name: "deletebridge"` and
+  `data: {"UUID": "<userId>"}` (`CloudApi.factoryResetBridge`,
+  `RemoteCommand.factoryResetBridge`), followed by `DELETE devices/{bridgeDeviceId}`
+  (`CloudApi.deleteBridge`) — factory-resets and deletes a bridge from the
+  account (not exposed in `pyschlage`).
+
+`WebBridge` fields (`WebBridge.java` + `WebBridgeAttributeGroup.java`):
+
+| Wire key | Type | `Bridge` field |
+| --- | --- | --- |
+| `deviceId` | str | `device_id` |
+| `devicetypeId` | str | `device_type` (defaults to `"br400"`) |
+| `name` | str | `name` |
+| `modelName` | str | `model_name` |
+| `physicalId` | str | `physical_id` |
+| `serialNumber` | str | `serial_number` |
+| `role` | str | `role` (lowercased) |
+| `created` | ISO 8601 str | `created` |
+| `lastUpdated` | ISO 8601 str | `last_updated` |
+| `users` | `list[LockUser]` | `users` (`dict[str, User]`) |
+| `relatedDevices` | `list[SenseDevice]` | `related_devices` (`list[RelatedDevice]`) |
+| `attributes.mainFirmwareVersion` | str | `firmware_version` |
+| `attributes.bleFirmwareVersion` | str | `ble_firmware_version` |
+| `attributes.manufacturerName` | str | `manufacturer_name` |
+
 #### Selene dual-door linked locks (`attributes.dualDoorComm`)
 
 Dual-door pairing and unpairing are **BLE-only** (`BleDualDoorPairing`,

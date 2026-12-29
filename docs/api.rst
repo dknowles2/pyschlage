@@ -59,6 +59,11 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.bridge.Bridge
+   :members:
+   :undoc-members:
+   :inherited-members:
+
 .. autoclass:: pyschlage.code.AccessCode
    :members:
    :undoc-members:
@@ -178,6 +183,10 @@ is easy to find if something changed.
 .. autofunction:: pyschlage.aio.connect
 
 .. autoclass:: pyschlage.aio.Lock
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.aio.Bridge
    :members:
    :undoc-members:
 

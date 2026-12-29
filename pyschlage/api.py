@@ -9,6 +9,7 @@ from requests import Response
 
 from . import request
 from .auth import Auth
+from .bridge import Bridge
 from .common import send
 from .exceptions import UnknownError
 from .invitation import Invitation, parse_accepted_invitation
@@ -65,6 +66,16 @@ class Schlage:
             locks.append(lock)
         return locks
 
+    def bridges(self) -> list[Bridge]:
+        """Retrieves all Sense WiFi Bridges (``br400``) associated with this account.
+
+        :rtype: list[pyschlage.bridge.Bridge]
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        response = send(self._auth, request.get_bridges())
+        return [Bridge.from_json(self._auth, b) for b in response.json()]
+
     def users(self) -> list[User]:
         """Retrieves all users associated with this account's locks.
 
@@ -75,20 +86,25 @@ class Schlage:
         response = send(self._auth, request.get_users())
         return [User.from_json(u) for u in response.json()]
 
-    def ping_bridge(self, bridge_device_id: str) -> bool:
+    def ping_bridge(self, bridge_device_id: Bridge | str) -> bool:
         """Pings a Wi-Fi bridge (adapter) to check whether it is reachable.
 
         Sends the ``pingbridge`` command. Returns ``True`` on HTTP 2xx and
         ``False`` on HTTP 504 (Gateway Timeout); other errors propagate.
 
-        :param bridge_device_id: The device ID of the Wi-Fi bridge.
-        :type bridge_device_id: str
+        :param bridge_device_id: The Wi-Fi bridge or its device ID.
+        :type bridge_device_id: pyschlage.bridge.Bridge or str
         :rtype: bool
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
         """
+        target_id = (
+            bridge_device_id.device_id
+            if isinstance(bridge_device_id, Bridge)
+            else bridge_device_id
+        )
         try:
-            resp = send(self._auth, request.ping_bridge(bridge_device_id))
+            resp = send(self._auth, request.ping_bridge(target_id))
             check_command_error(_response_json_or_none(resp), "Failed to ping bridge")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:

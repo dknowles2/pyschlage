@@ -216,6 +216,36 @@ class TestBridgeLinkCommands:
             },
         )
 
+    def test_get_bridges(self) -> None:
+        assert request.get_bridges() == request.Request(
+            "get", "devices", params={"devicetypeId": "br400"}
+        )
+
+    def test_get_bridge_url_encoded(self) -> None:
+        assert request.get_bridge("br/1") == request.Request("get", "devices/br%2F1")
+
+    def test_put_bridge_name_url_encoded(self) -> None:
+        assert request.put_bridge_name("br/1", "Hallway") == request.Request(
+            "put", "devices/br%2F1", json={"name": "Hallway"}
+        )
+
+    def test_update_bridge_firmware(self) -> None:
+        assert request.update_bridge_firmware(
+            "__bridge_uuid__",
+            user_id="user-uuid",
+            firmware_url="https://example.test/br400.bin",
+        ) == request.Request(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={
+                "name": request.UPDATE_BRIDGE_FIRMWARE,
+                "data": {
+                    "firmwareVersionURL": "https://example.test/br400.bin",
+                    "userId": "user-uuid",
+                },
+            },
+        )
+
 
 class TestSharingAndUsers:
     def test_get_invitations(self) -> None:

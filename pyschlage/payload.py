@@ -158,6 +158,38 @@ class LockJson(TypedDict):
     SAT: NotRequired[str]
 
 
+class BridgeAttributesJson(TypedDict, total=False):
+    """The ``attributes`` map of a Sense WiFi Bridge (``br400``).
+
+    :meta private:
+    """
+
+    mainFirmwareVersion: str
+    bleFirmwareVersion: str
+    manufacturerName: str
+
+
+class BridgeJson(TypedDict, total=False):
+    """A Sense WiFi Bridge, as returned by ``GET /devices?devicetypeId=br400``
+    or ``GET /devices/{id}``.
+
+    :meta private:
+    """
+
+    deviceId: str
+    devicetypeId: str
+    name: str
+    modelName: str
+    physicalId: str
+    serialNumber: str
+    role: str | None
+    created: str
+    lastUpdated: str
+    users: list[dict[str, Any]]
+    relatedDevices: list[Any]
+    attributes: BridgeAttributesJson | None
+
+
 class RecurringScheduleJson(TypedDict, total=False):
     """A recurring schedule of an access code.
 
