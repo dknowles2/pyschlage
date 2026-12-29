@@ -161,9 +161,6 @@ Notes on paths that `pyschlage` does not use:
   `notifications` has door-position and battery-life types, and also the
   on-unlock type that `pyschlage` uses. These are for the phone app, and the
   library has nothing that is the same.
-- `invitations` and `devices/{id}/users/{userId}` manage sharing: invite,
-  revoke, change the role of a user, and remove their access. `Lock.users`
-  reads the result, and nothing in `pyschlage` can change it. See #555.
 
 ### Device type IDs
 
@@ -1239,6 +1236,13 @@ already-encoded path segments; `pyschlage` encodes IDs with
 - `DELETE invitations/{inviteId}` — revokes/deletes an invitation. No query
   parameters; returns an empty body / HTTP 204 (`Void`; the app's
   `SenseRetrofitBuilder.intercept204ErrorAsSuccess()` treats 204 as success).
+- `POST devices` (`DeviceApi.add(AcceptInvite)` /
+  `DeviceApi.addLockWithInviteRx(AcceptInvite)`) — accepts an invitation and
+  adds the shared lock to the authenticated account. The request body is
+  `{"invitationToken": "<token>"}`, and the response is the full `SenseDevice`
+  document for the shared lock. `pyschlage` exposes this as
+  `Schlage.accept_invitation()` (sync) and
+  `pyschlage.aio.Schlage.accept_invitation()` (async).
 
 `Invite` response fields (all strings on the wire, defaulted to `""` in the
 app):

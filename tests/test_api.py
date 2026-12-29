@@ -319,3 +319,25 @@ def test_delete_invitation_invalid(mock_auth: mock.Mock, bad_id: Any) -> None:
     schlage = api.Schlage(mock_auth)
     with pytest.raises(ValueError, match="invite_id"):
         schlage.delete_invitation(bad_id)
+
+
+def test_accept_invitation(mock_auth: mock.Mock, lock_json: dict[str, Any]) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(json=mock.Mock(return_value=lock_json))
+
+    lock = schlage.accept_invitation("  secret-invite-token  ")
+
+    assert isinstance(lock, Lock)
+    assert lock.device_id == lock_json["deviceId"]
+    assert lock.name == lock_json["name"]
+    mock_auth.request.assert_called_once_with(
+        "post", "devices", json={"invitationToken": "secret-invite-token"}
+    )
+
+
+@pytest.mark.parametrize("bad_token", ["", "   ", None, 123])
+def test_accept_invitation_invalid(mock_auth: mock.Mock, bad_token: Any) -> None:
+    schlage = api.Schlage(mock_auth)
+    with pytest.raises(ValueError, match="token"):
+        schlage.accept_invitation(bad_token)
+    mock_auth.request.assert_not_called()

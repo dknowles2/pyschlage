@@ -505,6 +505,14 @@ def delete_invitation(invite_id: str) -> Request:
     return Request("delete", f"invitations/{quote(invite_id, safe='')}")
 
 
+def accept_invitation(token: str) -> Request:
+    """Returns a request that accepts a lock sharing invitation.
+
+    :meta private:
+    """
+    return Request("post", "devices", json={"invitationToken": token})
+
+
 def update_lock_user(
     device_id: str, user_id: str, user_json: dict[str, Any]
 ) -> Request:

@@ -1492,6 +1492,27 @@ class TestSharingAndUsers:
             await schlage.delete_invitation(bad)
         assert transport.requests == []
 
+    async def test_accept_invitation(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        lock_json: dict[str, Any],
+    ) -> None:
+        transport.returns(lock_json)
+        lock = await schlage.accept_invitation("  secret-invite-token  ")
+        assert isinstance(lock, Lock)
+        assert lock.device_id == lock_json["deviceId"]
+        assert lock.name == lock_json["name"]
+        assert transport.requests == [request.accept_invitation("secret-invite-token")]
+
+    @pytest.mark.parametrize("bad_token", ["", "   ", None, 123])
+    async def test_accept_invitation_invalid(
+        self, schlage: Schlage, transport: FakeTransport, bad_token: Any
+    ) -> None:
+        with pytest.raises(ValueError, match="token"):
+            await schlage.accept_invitation(bad_token)
+        assert transport.requests == []
+
     async def test_update_lock_user(
         self,
         schlage: Schlage,

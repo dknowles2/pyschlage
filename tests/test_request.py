@@ -221,6 +221,11 @@ class TestSharingAndUsers:
             "delete", "invitations/inv%2F1"
         )
 
+    def test_accept_invitation(self) -> None:
+        assert request.accept_invitation("tok-123") == request.Request(
+            "post", "devices", json={"invitationToken": "tok-123"}
+        )
+
     def test_update_lock_user_url_encoded(self) -> None:
         body = {"identityId": "usr/1", "role": "admin", "friendlyName": "", "email": ""}
         assert request.update_lock_user("dev/1", "usr/1", body) == request.Request(

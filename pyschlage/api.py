@@ -197,3 +197,21 @@ class Schlage:
         if not isinstance(invite_id, str) or not invite_id.strip():
             raise ValueError("invite_id must be a non-empty string")
         send(self._auth, request.delete_invitation(invite_id.strip()))
+
+    def accept_invitation(self, token: str) -> Lock:
+        """Accepts a lock sharing invitation using its invitation token.
+
+        Sends ``POST devices`` with ``{"invitationToken": token}`` and returns
+        the newly added :class:`~pyschlage.lock.Lock`.
+
+        :param token: Invitation token received from the lock owner.
+        :type token: str
+        :rtype: pyschlage.lock.Lock
+        :raise ValueError: When ``token`` is blank.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("token must be a non-empty string")
+        response = send(self._auth, request.accept_invitation(token.strip()))
+        return Lock.from_json(self._auth, response.json())
