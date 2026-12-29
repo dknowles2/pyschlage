@@ -489,9 +489,11 @@ does not change the state of the lock. It raises `UnknownError` with
 On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
 `{"statusCode": int, "error": str, "failureMessage": {"errorCode": str,
 "errorMessage": str}}` into `RemoteCommandException`, and synthesizes
-`RemoteCommandException(statusCode=504)` on HTTP 504. Note that `pyschlage`
-only reads a top-level `message` key (falling back to the HTTP reason phrase),
-so `failureMessage.errorMessage` is not surfaced in `UnknownError`.
+`RemoteCommandException(statusCode=504)` on HTTP 504. Both the sync (`Auth`)
+and async (`AiohttpTransport`) layers extract the error message in precedence
+order `message` -> `failureMessage.errorMessage` -> `error` -> HTTP reason
+phrase, raise `NotAuthorizedError` on HTTP 401/403, and expose
+`failureMessage.errorCode` as `UnknownError.error_code` on other errors.
 
 #### Maintenance commands
 

@@ -66,6 +66,31 @@ def _translate_auth_errors(fn: Callable[..., _R]) -> Callable[..., _R]:
     return wrapper
 
 
+def _extract_error_details(body: Any, reason: str) -> tuple[str, str | None]:
+    """Extracts an error message and optional error code from an HTTP error body."""
+    error_code: str | None = None
+    if not isinstance(body, dict):
+        return reason, None
+
+    failure_message = body.get("failureMessage")
+    failure_error_message: str | None = None
+    if isinstance(failure_message, dict):
+        raw_code = failure_message.get("errorCode")
+        if isinstance(raw_code, str) and raw_code:
+            error_code = raw_code
+        elif isinstance(raw_code, int) and not isinstance(raw_code, bool):
+            error_code = str(raw_code)
+        raw_msg = failure_message.get("errorMessage")
+        if isinstance(raw_msg, str) and raw_msg:
+            failure_error_message = raw_msg
+
+    for candidate in (body.get("message"), failure_error_message, body.get("error")):
+        if isinstance(candidate, str) and candidate:
+            return candidate, error_code
+
+    return reason, error_code
+
+
 def _translate_http_errors(
     fn: Callable[..., requests.Response],
 ) -> Callable[..., requests.Response]:
@@ -77,10 +102,15 @@ def _translate_http_errors(
             return resp
         except requests.HTTPError as ex:
             try:
-                message = resp.json().get("message", resp.reason)
-            except requests.JSONDecodeError:
-                message = resp.reason
-            raise UnknownError(message, status_code=resp.status_code) from ex
+                body = resp.json()
+            except ValueError:
+                body = None
+            message, error_code = _extract_error_details(body, resp.reason or "")
+            if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+                raise NotAuthorizedError(message) from ex
+            raise UnknownError(
+                message, status_code=resp.status_code, error_code=error_code
+            ) from ex
 
     return wrapper
 

@@ -136,9 +136,10 @@ def test_request_unknown_error(mock_cognito, mock_srp_auth, mock_request):
     mock_resp.json.side_effect = requests.JSONDecodeError("msg", "doc", 1)
     mock_request.return_value = mock_resp
 
-    with pytest.raises(UnknownError) as exc_info:
+    with pytest.raises(UnknownError, match="Internal") as exc_info:
         auth.request("get", "/foo/bar", baz="bam")
     assert exc_info.value.status_code == 500
+    assert exc_info.value.error_code is None
 
     mock_request.assert_called_once_with(
         "get",
@@ -148,6 +149,103 @@ def test_request_unknown_error(mock_cognito, mock_srp_auth, mock_request):
         headers={"X-Api-Key": _auth.API_KEY},
         baz="bam",
     )
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+@mock.patch("requests.request", spec=True)
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth", spec=True)
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_http_not_authorized(
+    mock_cognito, mock_srp_auth, mock_request, status_code
+):
+    auth = _auth.Auth("__username__", "__password__")
+    mock_resp = mock.create_autospec(requests.Response)
+    mock_resp.raise_for_status.side_effect = requests.HTTPError(f"{status_code}")
+    mock_resp.status_code = status_code
+    mock_resp.reason = "Unauthorized"
+    mock_resp.json.return_value = {"message": "nope"}
+    mock_request.return_value = mock_resp
+
+    with pytest.raises(NotAuthorizedError, match="nope"):
+        auth.request("get", "/foo/bar")
+
+
+@pytest.mark.parametrize(
+    ("body", "want_message", "want_error_code"),
+    [
+        (
+            {
+                "statusCode": 500,
+                "error": "Internal Server Error",
+                "failureMessage": {
+                    "errorCode": "LOCK_BUSY",
+                    "errorMessage": "Lock is busy",
+                },
+            },
+            "Lock is busy",
+            "LOCK_BUSY",
+        ),
+        (
+            {
+                "statusCode": 504,
+                "error": "Gateway Timeout",
+                "failureMessage": {"errorCode": 504, "errorMessage": ""},
+            },
+            "Gateway Timeout",
+            "504",
+        ),
+        (
+            {
+                "statusCode": 500,
+                "error": "Bad Gateway",
+                "failureMessage": {"errorCode": True, "errorMessage": None},
+            },
+            "Bad Gateway",
+            None,
+        ),
+        (
+            {
+                "statusCode": 500,
+                "failureMessage": {"errorCode": "E_FAIL"},
+            },
+            "Internal",
+            "E_FAIL",
+        ),
+        (
+            ["not", "a", "dict"],
+            "Internal",
+            None,
+        ),
+        (
+            {"message": ""},
+            "Internal",
+            None,
+        ),
+    ],
+)
+@mock.patch("requests.request", spec=True)
+@mock.patch("pyschlage.auth._ThreadSafeRequestsSrpAuth", spec=True)
+@mock.patch("pyschlage.auth._Cognito")
+def test_request_command_error_body(
+    mock_cognito,
+    mock_srp_auth,
+    mock_request,
+    body,
+    want_message,
+    want_error_code,
+):
+    auth = _auth.Auth("__username__", "__password__")
+    mock_resp = mock.create_autospec(requests.Response)
+    mock_resp.raise_for_status.side_effect = requests.HTTPError("500")
+    mock_resp.status_code = 500
+    mock_resp.reason = "Internal"
+    mock_resp.json.return_value = body
+    mock_request.return_value = mock_resp
+
+    with pytest.raises(UnknownError, match=want_message) as exc_info:
+        auth.request("post", "/devices/abc/commands")
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.error_code == want_error_code
 
 
 @mock.patch("requests.request")
@@ -688,14 +786,13 @@ def test_request_unauthenticated_401_then_401_raises(
     resp_401.raise_for_status.side_effect = requests.HTTPError("401")
     mock_request.side_effect = [mock.Mock(status_code=401), resp_401]
     auth = _auth.Auth("__username__", "__password__")
-    with pytest.raises(UnknownError, match="denied") as exc_info:
+    with pytest.raises(NotAuthorizedError, match="denied"):
         auth.request(
             "get",
             "firmware/be489wifi",
             base_url="https://api.allegionengage.com/api",
             authenticated=False,
         )
-    assert exc_info.value.status_code == 401
     assert mock_request.call_count == 2
 
 

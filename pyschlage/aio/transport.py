@@ -7,7 +7,7 @@ from typing import Any, NamedTuple, Protocol
 
 import aiohttp
 
-from ..auth import API_KEY, BASE_URL, Auth
+from ..auth import API_KEY, BASE_URL, Auth, _extract_error_details
 from ..exceptions import NotAuthorizedError, UnknownError
 from ..request import Request
 
@@ -113,15 +113,13 @@ class AiohttpTransport:
                 resp = await self._request(request, token, include_api_key=False)
         if resp.ok:
             return resp.body
-        message = resp.reason
-        if isinstance(resp.body, dict):
-            message = resp.body.get("message") or message
+        message, error_code = _extract_error_details(resp.body, resp.reason)
         if resp.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
             raise NotAuthorizedError(message)
         # Include the status so that callers can use it, as they can with the
         # errors of the synchronous transport. For example, when it saves a
         # notification, the client tries a different request on 404 and 409.
-        raise UnknownError(message, status_code=resp.status)
+        raise UnknownError(message, status_code=resp.status, error_code=error_code)
 
     async def _request(
         self, request: Request, token: str | None, *, include_api_key: bool
