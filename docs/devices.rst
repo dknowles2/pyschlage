@@ -128,6 +128,12 @@ rejects or ignores it.
      - yes
      - yes
      - yes
+   * - Credentials (key fobs)
+     - no
+     - no
+     - no
+     - yes [6]_
+     - no
    * - :meth:`~pyschlage.lock.Lock.logs`
      - yes
      - yes
@@ -170,6 +176,8 @@ rejects or ignores it.
 .. [5] Selene locks have only an on/off alarm. They do not have the modes and
    sensitivity levels of the other models. Thus, ``alarm_mode`` has a
    different meaning on Selene locks.
+.. [6] Existing key fob credentials can be read, updated, and deleted over
+   the cloud API; enrolling a new key fob requires Bluetooth LE.
 
 If a lock does not report an attribute, the attribute is ``None``. No error
 occurs. ``door_state`` is an example. It has a meaning only on a lock with a
@@ -231,7 +239,9 @@ Not implemented
 
 The service supports some functions that ``pyschlage`` does not have:
 
-- **Credentials** (key fobs and NFC), at ``devices/{id}/storage/fob/``.
+- **Enrolling new credentials** (key fobs and NFC), which requires
+  Bluetooth LE enrollment mode; reading, updating, and deleting existing
+  credentials over the cloud API is supported.
 - **Linked locks**, the Selene function that pairs two locks on one door.
 - **Firmware updates**.
 - **Commissioning** a new lock, which needs Bluetooth.

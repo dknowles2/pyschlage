@@ -421,8 +421,8 @@ differently):
 | `pinglock` / `pingbridge` | |
 | `fwupdatebridge` | |
 | `deletebridge` | |
-| `getcredential` / `addcredential` / `updatecredential` / `deletecredential` / `deleteallcredential` | Key fobs and other credentials. |
-| `updatefob` / `deletefob` / `deleteallfobs` | Other names for fob commands. These are **not** in `RemoteCommandType`. `updatefob` is a field default on `CredentialRequest`, and the other two are string constants in `UsefulConstants`. |
+| `getcredential` / `addcredential` / `updatecredential` / `deletecredential` / `deleteallcredential` | BLE CBOR command switch enum only (`CredentialCborCommandFactory`); never sent over cloud REST. |
+| `updatefob` / `deletefob` / `deleteallfobs` | Cloud REST commands for Selene key fob credentials. These are **not** in `RemoteCommandType`: `updatefob` is a field default on `CredentialRequest`, and the other two are string constants in `UsefulConstants`. `pyschlage` uses all three. |
 
 `data` fields that we saw in command bodies: `accessCode`, `accessCodeLength`,
 `CAT`, `SAT`, `delayUpdate`, `deviceId`, `devicetypeId`,
@@ -501,10 +501,107 @@ a separate object. See below.
 
 ### Credentials (key fobs)
 
-`GET devices/{id}/storage/fob/?limit=N` returns credential objects. They have
-all the access-code fields, and also `credential`, `credentialLength`,
-`credType` (int) and `fobId`. Writes use the `*credential` / `*fob` remote
-commands. `pyschlage` does not support credentials.
+Key fob credentials are supported only on the **Selene** family
+(`gselent`, `gselsec`, `sselent`, `sselsec`, across all transport
+suffixes; gated by `DeviceTypeUtilityKt.isSeleneLock` in the UI and
+`isSeleneFamilyWiFiLock` -> `NextGenDeviceRemoteService` for cloud
+routing). Maximum capacity is **250** credentials per lock.
+
+#### Reading credentials
+
+`GET devices/{deviceId}/storage/fob/?limit=250` returns an array of
+`Credential` objects (a superset of access-code fields):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `fobId` | str | Credential UUID. `LockFobApiService` copies this to `uuid` (`accesscodeId`). |
+| `accesscodeId` | str | Shared model field, overwritten from `fobId` on cloud read/update. |
+| `friendlyName` | str | User-assigned name. |
+| `credential` | str | Wire credential value (default `""`). |
+| `credentialLength` | int | Credential length (default `-1` when unset; e.g. `16` for cached fobs). |
+| `credType` | int | `CredentialType` ordinal (default `-1`; `LockFobApiService` sets `0` on read). |
+| `disabled` | int (bool) | `1` for disabled, `0` for enabled (`BooleanIntegerElement`). |
+| `activationSecs` | int | Epoch seconds (`LocalDateTimeLongElement` encodes the lock-local `LocalDateTime` using UTC offset 0, matching access-code `TemporarySchedule`; `0` or `0xFFFFFFFF` means no start). |
+| `expirationSecs` | int | Epoch seconds (`LocalDateTimeLongElement` encodes the lock-local `LocalDateTime` using UTC offset 0, matching access-code `TemporarySchedule`; `0` or `0xFFFFFFFF` means no end). |
+| `schedule1`, `schedule2` | object or null | `{daysOfWeek, startHour, startMinute, endHour, endMinute}`. |
+| `accessCode`, `accessCodeLength`, `accessCodeSource` | various | Shared model fields for BLE / access-code conversion; not used by cloud fob responses. |
+
+`credType` enum (`com.allegion.leopard.model.Credential$CredentialType`):
+
+- `0` — `KEY_FOB` (physical key fob / NFC fob)
+- `1` — `ACCESS_CODE`
+
+There is **no separate `credType` value for NFC** in app version 8.2.0.
+Physical NFC/RFID fobs on Selene locks are represented as `KEY_FOB` (`0`),
+while Apple HomeKey is a separate mechanism (`UNLOCKED_BY_APPLE_KEY(52)` /
+`LOCKED_BY_APPLE_KEY(53)`). The only `nfc` symbol in app code is log event
+`DEADLOCK_BY_KEYPAD_NFC(67)`.
+
+#### Cloud write paths vs. BLE
+
+- **Adding credentials over cloud REST is not supported.**
+  `NextGenDeviceRemoteService.addCredential()` delegates directly to
+  `NextGenDeviceBleService.addCredential()` -> `BleAddCredential`, which
+  puts the lock in BLE enrollment mode (`SET_ENROLLMENT_MODE`) for a
+  physical fob/NFC tap and sends CBOR `ADD_CREDENTIAL`. Only after BLE
+  enrollment completes does the app call `POST notifications?deviceId={id}`
+  when the lock is in WiFi mode.
+- The `RemoteCommandType` names `getcredential`, `addcredential`,
+  `updatecredential`, `deletecredential`, and `deleteallcredential` are
+  **never sent over cloud REST** — they are used solely as a switch enum
+  for BLE CBOR command encoding (`CredentialCborCommandFactory`).
+- **Update (`updatefob`)** via `POST devices/{deviceId}/commands`:
+
+  ```json
+  {
+    "name": "updatefob",
+    "data": {
+      "fobId": "<uuid>",
+      "friendlyName": "<name>",
+      "disabled": 0,
+      "credential": "<credential>",
+      "credentialLength": 0,
+      "credType": 0,
+      "notificationEnabled": false,
+      "notificationId": "<userId>_<fobId>",
+      "activationSecs": 0,
+      "expirationSecs": 4294967295,
+      "schedule1": {"daysOfWeek": "7F", "startHour": 0, "startMinute": 0, "endHour": 23, "endMinute": 59},
+      "schedule2": null
+    }
+  }
+  ```
+
+  `daysOfWeek` in `schedule1`/`schedule2` is formatted as 2-character
+  uppercase hex (`"%02X"`). Unlike `updateaccesscode`, `notificationEnabled`
+  is a JSON boolean and `notificationId` is included. (Quirk in app 8.2.0:
+  `CredentialRequest.Builder.fromCredential` defaults `disabled` to `0` and
+  never copies `credential.isBlocked`, though the wire field is an int
+  `0`/`1`.) The response is the updated `Credential` JSON object; the app
+  follows up with `PUT notifications/{userId}_{fobId}`.
+- **Delete single (`deletefob`)** via `POST devices/{deviceId}/commands`:
+  `{"name": "deletefob", "data": {"fobId": "<uuid>"}}`, followed by
+  `DELETE notifications/{userId}_{fobId}` (ignoring 404).
+- **Delete all (`deleteallfobs`)** via `POST devices/{deviceId}/commands`:
+  `{"name": "deleteallfobs", "data": {"fobId": ""}}`.
+
+#### Notifications and log attribution
+
+Key fob notifications reuse the exact same `/notifications` endpoints and
+`AccessCodeNotification` model as access codes: `notificationId` is
+`"{userId}_{fobId}"`, `notificationDefinitionId` is `"onunlockstateaction"`,
+`filterValue` is `friendlyName`, 409 Conflict on POST/PUT is resolved by
+deleting and re-creating, and 404 on DELETE is treated as success. Note
+that `LockFobApiService.getFobs()` does not hydrate notifications itself;
+`pyschlage` hydrates them from `GET notifications?deviceId={id}` to match
+`get_access_codes()`.
+
+Log events `66` (`DEADLOCK_BY_FOB`), `67` (`DEADLOCK_BY_KEYPAD_NFC`), `74`
+(`LOCKED_BY_FOB`), `75` (`UNLOCKED_BY_FOB`), `78` (`KEY_FOB_USER_ADDED`),
+`79` (`KEY_FOB_USER_UPDATED`), and `80` (`KEY_FOB_USER_DELETED`) carry
+`message.fobId`. The app matches `fobId` (falling back to `keypadUuid` when
+`fobId` is empty) against cached credentials **case-insensitively with
+hyphens stripped**.
 
 ### Logs
 

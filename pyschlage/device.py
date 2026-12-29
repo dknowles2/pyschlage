@@ -110,6 +110,15 @@ WIFI_DEVICE_TYPES = (
 directly over WiFi. Other devices connect through a bridge. Writes to them use
 a different method."""
 
+SELENE_DEVICE_TYPES = (
+    DeviceType.GAINSBOROUGH_SELENE_ENTRANCE,
+    DeviceType.GAINSBOROUGH_SELENE_SECURE,
+    DeviceType.SCHLAGE_SELENE_ENTRANCE,
+    DeviceType.SCHLAGE_SELENE_SECURE,
+)
+"""``devicetypeId`` prefixes of Selene-family locks, which support key fob
+credentials."""
+
 
 @dataclass
 class Device(Mutable):

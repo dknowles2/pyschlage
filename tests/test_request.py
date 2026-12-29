@@ -28,3 +28,11 @@ class TestMintCat:
         # Request paths are joined to the root URL with a "/". A "/" at the end
         # of the root URL would give two.
         assert not request.CATSTAR_BASE_URL.endswith("/")
+
+
+class TestGetCredentials:
+    def test_default_limit(self) -> None:
+        req = request.get_credentials("__device_uuid__")
+        assert req == request.Request(
+            "get", "devices/__device_uuid__/storage/fob/", params={"limit": 250}
+        )

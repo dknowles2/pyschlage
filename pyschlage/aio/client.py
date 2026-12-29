@@ -13,6 +13,7 @@ import aiohttp
 
 from .. import request
 from ..auth import Auth
+from ..credential import DEFAULT_CREDENTIAL_LIMIT, extract_credential_id
 from ..exceptions import UnknownError
 from ..lock import (
     LockSchedule,
@@ -24,11 +25,15 @@ from ..notification import ON_UNLOCK_ACTION, id_for_access_code
 from ..request import (
     ADD_ACCESS_CODE,
     DELETE_ACCESS_CODE,
+    DELETE_ALL_FOBS,
+    DELETE_FOB,
     UPDATE_ACCESS_CODE,
+    UPDATE_FOB,
 )
 from ..user import User
 from .backend import CloudBackend, LockBackend, Setting
 from .code import AccessCode, NewAccessCode
+from .credential import Credential
 from .lock import Lock
 from .notification import Notification
 from .transport import _DEFAULT_TIMEOUT, AiohttpTransport, Transport
@@ -442,27 +447,132 @@ class Schlage:
         await self._transport.send(
             request.send_command(code.device_id, DELETE_ACCESS_CODE, code.to_json())
         )
-        if code._notification is not None:
+        await self._delete_notification_if_present(code._notification)
+
+    # -- Credentials (key fobs) --------------------------------------------
+
+    async def get_credentials(self, lock: Lock) -> list[Credential]:
+        """Fetches the key fob credentials for a lock.
+
+        :param lock: The lock to fetch credentials for.
+        :type lock: pyschlage.aio.Lock
+        :rtype: list[pyschlage.aio.Credential]
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        notifications, resp = await asyncio.gather(
+            self._get_access_code_notifications(lock.device_id),
+            self._transport.send(
+                request.get_credentials(lock.device_id, limit=DEFAULT_CREDENTIAL_LIMIT)
+            ),
+        )
+        return [
+            Credential.from_json(
+                cred_json,
+                device_id=lock.device_id,
+                device_type=lock.device_type,
+                notification=notifications.get(extract_credential_id(cred_json)),
+            )
+            for cred_json in resp
+        ]
+
+    async def update_credential(self, credential: Credential) -> Credential:
+        """Saves changes to an existing key fob credential.
+
+        Use :func:`dataclasses.replace` to make the changed credential.
+        Adding new credentials over the cloud API is not supported.
+
+        :param credential: The credential to update.
+        :type credential: pyschlage.aio.Credential
+        :rtype: pyschlage.aio.Credential
+        :raise ValueError: When ``credential.credential_id`` is empty.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not credential.credential_id:
+            raise ValueError(
+                "Adding new credentials over the cloud API is not supported; "
+                "credential_id must be set."
+            )
+        resp = await self._transport.send(
+            request.send_command(
+                credential.device_id,
+                UPDATE_FOB,
+                credential.to_json(user_id=self._user_id),
+            )
+        )
+        credential_id = credential.credential_id
+        if isinstance(resp, dict):
+            resp_fob_id = resp.get("fobId")
+            if isinstance(resp_fob_id, str) and resp_fob_id:
+                credential_id = resp_fob_id
+        return replace(
+            credential,
+            credential_id=credential_id,
+            _notification=await self._save_unlock_notification(
+                item_id=credential_id,
+                device_id=credential.device_id,
+                device_type=credential.device_type,
+                name=credential.name,
+                notify_on_use=credential.notify_on_use,
+                existing=credential._notification,
+            ),
+        )
+
+    async def delete_credential(self, credential: Credential) -> None:
+        """Deletes a key fob credential.
+
+        :param credential: The credential to delete.
+        :type credential: pyschlage.aio.Credential
+        :raise ValueError: When ``credential.credential_id`` is empty.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not credential.credential_id:
+            raise ValueError("Cannot delete a credential without a credential_id.")
+        await self._transport.send(
+            request.send_command(
+                credential.device_id, DELETE_FOB, {"fobId": credential.credential_id}
+            )
+        )
+        await self._delete_notification_if_present(credential._notification)
+
+    async def delete_all_credentials(self, lock: Lock | str) -> None:
+        """Deletes all key fob credentials from a lock.
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        await self._transport.send(
+            request.send_command(_device_id(lock), DELETE_ALL_FOBS, {"fobId": ""})
+        )
+
+    # -- Internals ---------------------------------------------------------
+
+    async def _delete_notification_if_present(
+        self, notification: Notification | None
+    ) -> None:
+        if notification is not None:
             try:
                 await self._transport.send(
-                    request.delete_notification(code._notification.notification_id)
+                    request.delete_notification(notification.notification_id)
                 )
             except UnknownError as ex:
                 # The notification was already deleted, which is the result
                 # that we want. If we raise here, we report a failure for a
-                # code that we deleted.
+                # code/credential that we deleted.
                 if ex.status_code != HTTPStatus.NOT_FOUND:
                     raise
-
-    # -- Internals ---------------------------------------------------------
 
     async def _get_access_code_notifications(
         self, device_id: str
     ) -> dict[str, Notification]:
-        """Returns on-unlock notifications for this user, keyed by access code id.
+        """Returns on-unlock notifications for this user, keyed by access code or fob id.
 
-        An access code and the notification sent when it is used are
-        separate resources. Only the id of the notification connects them.
+        An access code or credential and the notification sent when it is used
+        are separate resources. Only the id of the notification connects them.
         """
         resp = await self._transport.send(request.get_notifications(device_id))
         prefix = id_for_access_code(self._user_id, "")
@@ -483,15 +593,34 @@ class Schlage:
         Returns the notification as the service saved it. The code must keep
         this notification, so that a later update or delete can find it.
         """
-        existing = code._notification
-        notification = Notification(
-            notification_id=id_for_access_code(self._user_id, code.access_code_id),
-            user_id=self._user_id,
+        return await self._save_unlock_notification(
+            item_id=code.access_code_id,
             device_id=code.device_id,
             device_type=code.device_type,
+            name=code.name,
+            notify_on_use=code.notify_on_use,
+            existing=code._notification,
+        )
+
+    async def _save_unlock_notification(
+        self,
+        *,
+        item_id: str,
+        device_id: str,
+        device_type: str,
+        name: str,
+        notify_on_use: bool,
+        existing: Notification | None,
+    ) -> Notification:
+        """Creates or updates the on-unlock notification for a code or credential."""
+        notification = Notification(
+            notification_id=id_for_access_code(self._user_id, item_id),
+            user_id=self._user_id,
+            device_id=device_id,
+            device_type=device_type,
             notification_type=ON_UNLOCK_ACTION,
-            active=code.notify_on_use,
-            filter_value=code.name,
+            active=notify_on_use,
+            filter_value=name,
         )
         if existing is not None and existing.created_at is not None:
             try:

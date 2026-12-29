@@ -7,9 +7,11 @@ from typing import Any
 import pytest
 
 from pyschlage.aio.code import AccessCode, NewAccessCode
+from pyschlage.aio.credential import Credential
 from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.code import DaysOfWeek, RecurringSchedule, TemporarySchedule
+from pyschlage.credential import CredentialType
 from pyschlage.lock import AUTO_LOCK_TIMES, LockSchedule
 from pyschlage.log import KEYPAD_DISABLED_INVALID_CODE, LockLog
 from pyschlage.notification import ON_UNLOCK_ACTION
@@ -293,3 +295,65 @@ class TestNewAccessCode:
         }
         # A new code has no id yet, so no id is sent.
         assert "accesscodeId" not in code.to_json()
+
+
+class TestCredential:
+    def test_from_and_to_json(self, credential_json: dict[str, Any]) -> None:
+        cred = Credential.from_json(
+            credential_json, device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        assert cred.credential_id == "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        assert cred.device_id == "__wifi_uuid__"
+        assert cred.device_type == "gselentwifi"
+        assert cred.name == "Front Fob"
+        assert cred.credential == "0102030405060708"
+        assert cred.credential_length == 16
+        assert cred.credential_type == CredentialType.KEY_FOB
+        assert cred.disabled is False
+        assert cred.notify_on_use is False
+        assert cred.to_json(user_id="<user-id>") == {
+            "fobId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "friendlyName": "Front Fob",
+            "disabled": 0,
+            "credential": "0102030405060708",
+            "credentialLength": 16,
+            "credType": 0,
+            "notificationEnabled": False,
+            "notificationId": "<user-id>_a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "activationSecs": 0,
+            "expirationSecs": 4294967295,
+            "schedule1": {
+                "daysOfWeek": "7F",
+                "startHour": 0,
+                "startMinute": 0,
+                "endHour": 23,
+                "endMinute": 59,
+            },
+            "schedule2": None,
+        }
+
+    def test_is_immutable(self, credential_json: dict[str, Any]) -> None:
+        cred = Credential.from_json(
+            credential_json, device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        with pytest.raises(FrozenInstanceError):
+            cred.name = "nope"  # type: ignore[misc]
+        assert replace(cred, name="renamed").name == "renamed"
+
+    def test_lock_supports_credentials_and_log_attribution(
+        self, wifi_lock_json: dict[str, Any], credential_json: dict[str, Any]
+    ) -> None:
+        assert Lock.from_json(wifi_lock_json).supports_credentials is False
+        wifi_lock_json["devicetypeId"] = "sselsecwifi"
+        assert Lock.from_json(wifi_lock_json).supports_credentials is True
+
+        cred = Credential.from_json(
+            credential_json, device_id="__wifi_uuid__", device_type="sselsecwifi"
+        )
+        log = LockLog(
+            created_at=datetime(2023, 3, 1, 17, 26, 47, tzinfo=UTC),
+            message="Unlocked by key fob",
+            event_code=75,
+            fob_id="A1B2C3D4E5F67890ABCDEF1234567890",
+        )
+        assert Lock.credential_for_log(log, [cred]) is cred

@@ -12,7 +12,15 @@ from . import payload, request
 from .auth import Auth
 from .code import AccessCode, DaysOfWeek
 from .common import redact, send
+from .credential import (
+    DEFAULT_CREDENTIAL_LIMIT,
+    Credential,
+    extract_credential_id,
+    find_credential_by_id,
+    match_credential_for_log,
+)
 from .device import (
+    SELENE_DEVICE_TYPES,
     WIFI_DEVICE_TYPES,
     AlarmMode,
     BatteryState,
@@ -25,6 +33,7 @@ from .device import (
 from .exceptions import NotAuthenticatedError, UnknownError
 from .log import KEYPAD_DISABLED_INVALID_CODE, LockLog
 from .notification import ON_UNLOCK_ACTION, Notification
+from .request import DELETE_ALL_FOBS
 from .user import User
 
 _ENCODE_AUTO_LOCK_TIMES = (0, 15, 30, 60, 120, 240, 360, 600)
@@ -436,6 +445,14 @@ def _firmware_major_version(firmware_version: str | None) -> int:
     if major.isascii() and major.isdigit():
         return int(major)
     return 0
+
+
+def supports_credentials(device_type: str) -> bool:
+    """Returns whether a lock supports key fob credentials.
+
+    :meta private:
+    """
+    return any(device_type.startswith(p) for p in SELENE_DEVICE_TYPES)
 
 
 def supports_scheduled_locking(
@@ -874,6 +891,9 @@ class Lock(Device):
     access_codes: dict[str, AccessCode] | None = None
     """Access codes for this lock, keyed by their ID."""
 
+    credentials: dict[str, Credential] | None = None
+    """Key fob credentials for this lock, keyed by their ID."""
+
     _cat: str = field(default="", repr=False)
 
     _sat: str = field(default="", repr=False)
@@ -902,22 +922,34 @@ class Lock(Device):
             prev_metadata, self.lock_state_metadata
         )
 
-    def refresh(self, include_access_codes: bool = False) -> None:
+    def refresh(
+        self,
+        include_access_codes: bool = False,
+        include_credentials: bool = False,
+    ) -> None:
         """Refreshes the Lock state.
 
         :param include_access_codes: Whether to also refresh access codes.
             If False, access codes from a previous fetch are kept.
+        :param include_credentials: Whether to also refresh key fob credentials
+            on locks that support them (:attr:`supports_credentials`). Unsupported
+            locks are skipped. If False, credentials from a previous fetch are kept.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
         if not self._auth:
             raise NotAuthenticatedError
         prev_access_codes = self.access_codes
+        prev_credentials = self.credentials
         self._update_with(send(self._auth, request.get_lock(self.device_id)).json())
         if include_access_codes:
             self.refresh_access_codes()
         elif prev_access_codes is not None:
             self.access_codes = prev_access_codes
+        if include_credentials and self.supports_credentials:
+            self.refresh_credentials()
+        elif prev_credentials is not None:
+            self.credentials = prev_credentials
 
     def _put_attributes(self, attributes):
         if not self._auth:
@@ -1012,6 +1044,18 @@ class Lock(Device):
             assert code.access_code_id is not None
             self.access_codes[code.access_code_id] = code
 
+    def _get_unlock_notifications(self) -> dict[str, Notification]:
+        assert self._auth is not None
+        notifications: dict[str, Notification] = {}
+        user_id_prefix_re = re.compile(rf"^{re.escape(self._auth.user_id)}_")
+        for notification in self._get_notifications():
+            if notification.notification_type == ON_UNLOCK_ACTION and (
+                user_id_prefix_re.match(notification.notification_id)
+            ):
+                item_id = user_id_prefix_re.sub("", notification.notification_id)
+                notifications[item_id] = notification
+        return notifications
+
     def get_access_codes(self) -> list[AccessCode]:
         """Fetches the access codes for this lock.
 
@@ -1027,14 +1071,7 @@ class Lock(Device):
         # access code, the |active| attribute of the Notification is False.
         # Sometimes, when notifications are disabled, there is no
         # Notification.
-        notifications: dict[str, Notification] = {}
-        user_id_prefix_re = re.compile(rf"^{self._auth.user_id}_")
-        for notification in self._get_notifications():
-            if notification.notification_type == ON_UNLOCK_ACTION and (
-                user_id_prefix_re.match(notification.notification_id)
-            ):
-                access_code_id = user_id_prefix_re.sub("", notification.notification_id)
-                notifications[access_code_id] = notification
+        notifications = self._get_unlock_notifications()
         resp = send(
             self._auth,
             request.get_access_codes(
@@ -1052,6 +1089,98 @@ class Lock(Device):
             )
             access_codes.append(access_code)
         return access_codes
+
+    @property
+    def supports_credentials(self) -> bool:
+        """Whether this lock supports key fob credentials.
+
+        Only Selene-family locks support key fob credentials.
+        """
+        return supports_credentials(self.device_type)
+
+    def refresh_credentials(self) -> None:
+        """Fetches key fob credentials for this lock.
+
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        self.credentials = {}
+        for cred in self.get_credentials():
+            if cred.credential_id:
+                self.credentials[cred.credential_id] = cred
+
+    def get_credentials(self) -> list[Credential]:
+        """Fetches the key fob credentials for this lock.
+
+        :rtype: list[pyschlage.credential.Credential]
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+
+        notifications = self._get_unlock_notifications()
+        resp = send(
+            self._auth,
+            request.get_credentials(self.device_id, limit=DEFAULT_CREDENTIAL_LIMIT),
+        )
+        credentials = []
+        for cred_json in resp.json():
+            cred_id = extract_credential_id(cred_json)
+            credential = Credential.from_json(
+                self._auth,
+                cred_json,
+                device=self,
+                notification=notifications.get(cred_id),
+            )
+            credentials.append(credential)
+        return credentials
+
+    def delete_all_credentials(self) -> None:
+        """Deletes all key fob credentials from this lock.
+
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        self.send_command(DELETE_ALL_FOBS, {"fobId": ""})
+        if self.credentials is not None:
+            self.credentials.clear()
+
+    def find_credential(self, credential_id: str) -> Credential | None:
+        """Finds a cached credential by ID, ignoring case and hyphens.
+
+        Requires :attr:`credentials` to have been populated (e.g. via
+        :meth:`refresh_credentials`).
+
+        :param credential_id: The credential / fob ID to look up.
+        :type credential_id: str
+        :rtype: pyschlage.credential.Credential | None
+        """
+        if self.credentials is None:
+            return None
+        return find_credential_by_id(credential_id, self.credentials.values())
+
+    def credential_for_log(self, log: LockLog) -> Credential | None:
+        """Finds the cached credential that caused a :class:`~pyschlage.log.LockLog`.
+
+        Matches ``log.fob_id`` (falling back to ``log.access_code_id`` on key
+        fob events) case-insensitively with hyphens stripped. Requires
+        :attr:`credentials` to have been populated (e.g. via
+        :meth:`refresh_credentials`).
+
+        :param log: The log entry to attribute.
+        :type log: pyschlage.log.LockLog
+        :rtype: pyschlage.credential.Credential | None
+        """
+        if self.credentials is None:
+            return None
+        return match_credential_for_log(log, self.credentials.values())
 
     def _get_notifications(self) -> Iterable[Notification]:
         if not self._auth:
