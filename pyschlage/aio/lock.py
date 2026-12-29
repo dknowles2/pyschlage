@@ -167,7 +167,10 @@ class Lock:
     schedules: list[LockSchedule] = field(default_factory=list)
     """Configured scheduled-locking entries for this lock.
 
-    Empty disabled placeholder slots (no days selected) are omitted.
+    Empty disabled placeholder slots (no days selected) are omitted. Note that
+    the Schlage mobile app treats slot 1 as primary (if slot 1 is disabled, the
+    app treats scheduled locking as off), whereas this list exposes all
+    non-placeholder entries reported by the lock.
     """
 
     max_schedules: int | None = None

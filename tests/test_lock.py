@@ -1264,6 +1264,15 @@ class TestLockSchedule:
         with pytest.raises(TypeError, match="days_of_week"):
             LockSchedule(days_of_week="7F")  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("bad_day", [5, 1, 0, "x", None])
+    def test_rejects_non_bool_days_of_week_fields(self, bad_day: Any) -> None:
+        with pytest.raises(TypeError, match="All days_of_week fields must be bool"):
+            LockSchedule(days_of_week=DaysOfWeek(sun=bad_day))
+        sched = LockSchedule()
+        sched.days_of_week.sun = bad_day
+        with pytest.raises(TypeError, match="All days_of_week fields must be bool"):
+            sched.to_json(1)
+
     def test_rejects_invalid_enabled_type(self) -> None:
         with pytest.raises(TypeError, match="enabled"):
             LockSchedule(enabled=1)  # type: ignore[arg-type]
@@ -1315,6 +1324,19 @@ class TestLockSchedule:
             ).enabled
             is False
         )
+        # disabled=False (bool, not int) -> not treated as 0
+        assert (
+            LockSchedule.from_json(
+                {
+                    "scheduleNum": 1,
+                    "startHour": 22,
+                    "startMinute": 0,
+                    "daysOfWeek": "7F",
+                    "disabled": False,
+                }
+            ).enabled
+            is False
+        )
         # disabled=0 but daysOfWeek="00" -> treated as disabled, does not crash
         assert (
             LockSchedule.from_json(
@@ -1327,6 +1349,21 @@ class TestLockSchedule:
                 }
             ).enabled
             is False
+        )
+        # Explicit None for startHour/startMinute/daysOfWeek uses defaults
+        assert LockSchedule.from_json(
+            {
+                "scheduleNum": 1,
+                "startHour": None,
+                "startMinute": None,
+                "daysOfWeek": None,
+                "disabled": 1,
+            }
+        ) == LockSchedule(
+            days_of_week=DaysOfWeek(*(False,) * 7),
+            start_hour=22,
+            start_minute=0,
+            enabled=False,
         )
 
 
@@ -1432,6 +1469,68 @@ class TestScheduledLocking:
         lock_json["attributes"]["scheduleParams"] = raw_params
         lock = Lock.from_json(mock_auth, lock_json)
         assert lock.schedules == []
+
+    @pytest.mark.parametrize(
+        "bad_entry",
+        [
+            {
+                "scheduleNum": 1,
+                "startHour": "22",
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22.0,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 255,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": -1,
+                "startMinute": -1,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "ZZ",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": 127,
+                "disabled": 0,
+            },
+            "not-a-dict",
+        ],
+    )
+    def test_from_json_skips_malformed_schedule_entries(
+        self, mock_auth: Mock, lock_json: dict[str, Any], bad_entry: Any
+    ) -> None:
+        valid_entry = {
+            "scheduleNum": 2,
+            "startHour": 21,
+            "startMinute": 30,
+            "daysOfWeek": "7F",
+            "disabled": 0,
+        }
+        lock_json["attributes"]["scheduleParams"] = [bad_entry, valid_entry]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.schedules == [LockSchedule(start_hour=21, start_minute=30)]
 
     def test_from_json_schedule_params_without_schedule_num(
         self, mock_auth: Mock, lock_json: dict[str, Any]
@@ -1650,7 +1749,40 @@ class TestScheduledLocking:
         with pytest.raises(TypeError, match="Expected LockSchedule"):
             wifi_lock.set_schedules(["not-a-schedule"])  # type: ignore[list-item]
 
+        for bad_seq in ("", b"", bytearray()):
+            with pytest.raises(TypeError, match="sequence of LockSchedule"):
+                wifi_lock.set_schedules(bad_seq)  # type: ignore[arg-type]
+
         mock_auth.request.assert_not_called()
+
+    def test_set_schedules_max_schedules_wire_limit(
+        self, mock_auth: Mock, wifi_lock: Lock, lock_json: dict[str, Any]
+    ) -> None:
+        s1 = LockSchedule(start_hour=22, start_minute=0)
+        s2 = LockSchedule(start_hour=23, start_minute=0)
+        s3 = LockSchedule(start_hour=20, start_minute=0)
+        mock_auth.request.return_value = Mock(json=Mock(return_value=lock_json))
+
+        # max_schedules=1 enforces at most 1 entry, still sends 2 wire slots.
+        wifi_lock.max_schedules = 1
+        with pytest.raises(ValueError, match="At most 1 schedules"):
+            wifi_lock.set_schedules([s1, s2])
+        wifi_lock.set_schedules([s1])
+        sent = mock_auth.request.call_args.kwargs["json"]["attributes"]["scheduleLock"]
+        assert sent["maxSchedules"] == 2
+        assert len(sent["scheduleParams"]) == 2
+
+        # max_schedules=4 still caps at 2 wire slots (matching the app).
+        wifi_lock.max_schedules = 4
+        with pytest.raises(ValueError, match="At most 2 schedules"):
+            wifi_lock.set_schedules([s1, s2, s3])
+
+        # bool max_schedules is ignored (not treated as int 1 / emitted as True).
+        wifi_lock.max_schedules = True
+        wifi_lock.set_schedules([s1, s2])
+        sent = mock_auth.request.call_args.kwargs["json"]["attributes"]["scheduleLock"]
+        assert type(sent["maxSchedules"]) is int
+        assert sent["maxSchedules"] == 2
 
     def test_set_schedules_unauthenticated(self) -> None:
         with pytest.raises(NotAuthenticatedError):

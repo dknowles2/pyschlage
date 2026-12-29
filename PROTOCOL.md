@@ -764,7 +764,9 @@ writes: reads expose `attributes.scheduleParams` and `attributes.maxSchedule`
 ```
 
 `ScheduledLockingViewModel.saveScheduledLocking()` hardcodes `maxSchedules: 2`
-and always sends both slots (`scheduleNum` 1 and 2):
+and always sends both slots (`scheduleNum` 1 and 2). `pyschlage` matches this
+and always sends `maxSchedules: 2` with 2 slots (rejecting more than
+`min(max_schedules, 2)` entries):
 
 - **Enable 1 schedule**: slot 1 has `disabled: 0` with days/time; slot 2 has
   `disabled: 1`, `daysOfWeek: "00"`, `startHour: 22`, `startMinute: 0`.
@@ -772,6 +774,9 @@ and always sends both slots (`scheduleNum` 1 and 2):
 - **Delete 2nd schedule**: slot 2 remains in the array with `disabled: 1`,
   `daysOfWeek: "00"`, `startHour: 22`, `startMinute: 0`.
 - **Disable all**: both slots have `disabled: 1` and `daysOfWeek: "00"`.
+
+The app never sends a disabled slot (`disabled: 1`) with non-`"00"`
+`daysOfWeek`; how lock firmware handles that combination is unverified.
 
 After the `PUT`, the Android app does not immediately trust the response body;
 it polls `GET devices/{id}` after 5 s, up to 3 times every 5 s, until

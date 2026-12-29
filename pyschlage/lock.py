@@ -52,7 +52,7 @@ AUTO_LOCK_TIMES = tuple(
 )
 
 _DEFAULT_ACCESS_CODE_LIMIT = 30
-_DEFAULT_MAX_SCHEDULES = 2
+_WIRE_SCHEDULE_SLOTS = 2
 _DEFAULT_SCHEDULE_HOUR = 22
 _DEFAULT_SCHEDULE_MINUTE = 0
 _MIN_SCHEDULE_HOUR = 0
@@ -159,7 +159,12 @@ class LockSchedule:
     """Minute of the hour (0-59) to lock."""
 
     enabled: bool = True
-    """Whether this schedule is enabled."""
+    """Whether this schedule is enabled.
+
+    Note: The Schlage mobile app always clears disabled slots to no days
+    (``"00"``). Keeping days set on a disabled schedule is preserved by
+    ``pyschlage`` but is unverified against lock firmware.
+    """
 
     def _validate(self) -> None:
         if not isinstance(self.days_of_week, DaysOfWeek):
@@ -167,6 +172,9 @@ class LockSchedule:
                 "days_of_week must be a DaysOfWeek instance, "
                 f"got {type(self.days_of_week).__name__}"
             )
+        days = astuple(self.days_of_week)
+        if not all(type(day) is bool for day in days):
+            raise TypeError("All days_of_week fields must be bool.")
         if (
             type(self.start_hour) is not int
             or not _MIN_SCHEDULE_HOUR <= self.start_hour <= _MAX_SCHEDULE_HOUR
@@ -187,7 +195,7 @@ class LockSchedule:
             raise TypeError(
                 f"enabled must be a bool, got {type(self.enabled).__name__}"
             )
-        if self.enabled and not any(astuple(self.days_of_week)):
+        if self.enabled and not any(days):
             raise ValueError(
                 "An enabled LockSchedule must have at least one day of the week set."
             )
@@ -201,12 +209,24 @@ class LockSchedule:
 
         :meta private:
         """
-        days = DaysOfWeek.from_str(json.get("daysOfWeek") or "00")
-        enabled = json.get("disabled") == 0 and any(astuple(days))
+        raw_days = json.get("daysOfWeek")
+        if raw_days is None or raw_days == "":
+            raw_days = "00"
+        elif not isinstance(raw_days, str):
+            raise TypeError(
+                f"daysOfWeek must be a hex string, got {type(raw_days).__name__}"
+            )
+        days = DaysOfWeek.from_str(raw_days)
+        raw_disabled = json.get("disabled")
+        enabled = type(raw_disabled) is int and raw_disabled == 0 and any(astuple(days))
+        raw_hour = json.get("startHour")
+        raw_minute = json.get("startMinute")
         return cls(
             days_of_week=days,
-            start_hour=json.get("startHour", _DEFAULT_SCHEDULE_HOUR),
-            start_minute=json.get("startMinute", _DEFAULT_SCHEDULE_MINUTE),
+            start_hour=_DEFAULT_SCHEDULE_HOUR if raw_hour is None else raw_hour,
+            start_minute=(
+                _DEFAULT_SCHEDULE_MINUTE if raw_minute is None else raw_minute
+            ),
             enabled=enabled,
         )
 
@@ -386,7 +406,8 @@ def _parse_schedules(raw: Any) -> list[LockSchedule]:
 
     Entries are sorted by ``scheduleNum`` when present. Disabled placeholder
     slots with no days selected (``disabled != 0`` and ``daysOfWeek == "00"``)
-    are omitted so that an unconfigured lock exposes an empty list.
+    and malformed entries are omitted so that an unconfigured or partially
+    corrupt schedule never breaks lock parsing.
     """
     if not isinstance(raw, list):
         return []
@@ -398,7 +419,10 @@ def _parse_schedules(raw: Any) -> list[LockSchedule]:
     )
     schedules: list[LockSchedule] = []
     for entry in entries:
-        sched = LockSchedule.from_json(entry)
+        try:
+            sched = LockSchedule.from_json(entry)
+        except (ValueError, TypeError):
+            continue
         if sched.enabled or any(astuple(sched.days_of_week)):
             schedules.append(sched)
     return schedules
@@ -438,12 +462,21 @@ def schedule_lock_to_json(
 ) -> dict[str, Any]:
     """Validates and serializes scheduled-locking slots for ``PUT devices/{id}``.
 
+    Always sends ``maxSchedules: 2`` with 2 slots, matching the Schlage mobile
+    app. If ``max_schedules`` is a positive integer less than 2, at most that
+    many schedules are accepted.
+
     :meta private:
     """
+    if isinstance(schedules, (str, bytes, bytearray)):
+        raise TypeError(
+            "schedules must be a sequence of LockSchedule instances, "
+            f"got {type(schedules).__name__}"
+        )
     limit = (
-        max_schedules
-        if max_schedules is not None and max_schedules > 0
-        else _DEFAULT_MAX_SCHEDULES
+        min(max_schedules, _WIRE_SCHEDULE_SLOTS)
+        if type(max_schedules) is int and max_schedules > 0
+        else _WIRE_SCHEDULE_SLOTS
     )
     if len(schedules) > limit:
         raise ValueError(
@@ -474,9 +507,9 @@ def schedule_lock_to_json(
         start_minute=_DEFAULT_SCHEDULE_MINUTE,
         enabled=False,
     )
-    padded = ordered + [placeholder] * (limit - len(ordered))
+    padded = ordered + [placeholder] * (_WIRE_SCHEDULE_SLOTS - len(ordered))
     return {
-        "maxSchedules": limit,
+        "maxSchedules": _WIRE_SCHEDULE_SLOTS,
         "scheduleParams": [
             sched.to_json(schedule_num=i) for i, sched in enumerate(padded, start=1)
         ],
@@ -823,7 +856,10 @@ class Lock(Device):
     schedules: list[LockSchedule] = field(default_factory=list)
     """Configured scheduled-locking entries for this lock.
 
-    Empty disabled placeholder slots (no days selected) are omitted.
+    Empty disabled placeholder slots (no days selected) are omitted. Note that
+    the Schlage mobile app treats slot 1 as primary (if slot 1 is disabled, the
+    app treats scheduled locking as off), whereas this list exposes all
+    non-placeholder entries reported by the lock.
     """
 
     max_schedules: int | None = None
@@ -1099,21 +1135,23 @@ class Lock(Device):
     def set_schedules(self, schedules: Sequence[LockSchedule]) -> None:
         """Sets the scheduled-locking configuration for this lock.
 
-        Replaces all scheduled-locking slots on the lock. Passing an empty
-        sequence disables scheduled locking by sending disabled placeholder
-        slots. Enabled schedules are placed before disabled schedules so that
-        slot 1 is enabled whenever any schedule is enabled.
+        Replaces all scheduled-locking slots on the lock, always sending 2
+        slots with ``maxSchedules: 2`` as the Schlage mobile app does. Passing
+        an empty sequence disables scheduled locking by sending disabled
+        placeholder slots. Enabled schedules are placed before disabled
+        schedules so that slot 1 is enabled whenever any schedule is enabled.
+        Note that the Schlage mobile app always clears disabled slots to no
+        days (``"00"``); sending a disabled schedule with days set is
+        unverified against lock firmware.
 
-        :param schedules: The schedules to configure, up to
-            :attr:`max_schedules` (defaults to 2 when unknown).
+        :param schedules: The schedules to configure, at most 2 (or
+            :attr:`max_schedules` if smaller).
         :type schedules: Sequence[pyschlage.lock.LockSchedule]
-        :raise TypeError: When an item is not a :class:`LockSchedule` or has
-            invalid field types.
+        :raise TypeError: When ``schedules`` is a string/bytes or an item is
+            not a :class:`LockSchedule` or has invalid field types.
         :raise ValueError: When too many schedules are given, a schedule has
             invalid fields, or two enabled schedules have the same time and
             days.
-        :raise pyschlage.exceptions.NotAuthenticatedError: When the lock is not
-            authenticated.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """

@@ -280,20 +280,24 @@ class Schlage:
     ) -> Lock:
         """Sets the scheduled-locking configuration for a lock.
 
-        Replaces all scheduled-locking slots on the lock. Passing an empty
-        sequence disables scheduled locking by sending disabled placeholder
-        slots. Enabled schedules are placed before disabled schedules so that
-        slot 1 is enabled whenever any schedule is enabled.
+        Replaces all scheduled-locking slots on the lock, always sending 2
+        slots with ``maxSchedules: 2`` as the Schlage mobile app does. Passing
+        an empty sequence disables scheduled locking by sending disabled
+        placeholder slots. Enabled schedules are placed before disabled
+        schedules so that slot 1 is enabled whenever any schedule is enabled.
+        Note that the Schlage mobile app always clears disabled slots to no
+        days (``"00"``); sending a disabled schedule with days set is
+        unverified against lock firmware.
 
         :param lock: The lock to modify.
         :type lock: pyschlage.aio.Lock
-        :param schedules: The schedules to configure, up to
-            :attr:`pyschlage.aio.Lock.max_schedules` (defaults to 2 when
-            unknown).
+        :param schedules: The schedules to configure, at most 2 (or
+            :attr:`pyschlage.aio.Lock.max_schedules` if smaller).
         :type schedules: Sequence[pyschlage.lock.LockSchedule]
         :rtype: pyschlage.aio.Lock
-        :raise TypeError: When an item is not a :class:`~pyschlage.lock.LockSchedule`
-            or has invalid field types.
+        :raise TypeError: When ``schedules`` is a string/bytes or an item is
+            not a :class:`~pyschlage.lock.LockSchedule` or has invalid field
+            types.
         :raise ValueError: When too many schedules are given, a schedule has
             invalid fields, or two enabled schedules have the same time and
             days.
