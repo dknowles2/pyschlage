@@ -863,6 +863,32 @@ def supports_credentials(device_type: str) -> bool:
     return any(device_type.startswith(p) for p in SELENE_DEVICE_TYPES)
 
 
+def validate_lock_name(name: str) -> str:
+    """Validates and strips a lock name.
+
+    :raise ValueError: When ``name`` is not a non-blank string.
+
+    :meta private:
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Lock name must be a non-empty string.")
+    return name.strip()
+
+
+def is_full_lock_json(body: Any) -> bool:
+    """Returns whether ``body`` has the required keys for ``Lock.from_json``.
+
+    :meta private:
+    """
+    return (
+        isinstance(body, dict)
+        and isinstance(body.get("deviceId"), str)
+        and isinstance(body.get("name"), str)
+        and isinstance(body.get("devicetypeId"), str)
+        and isinstance(body.get("attributes"), dict)
+    )
+
+
 def supports_scheduled_locking(
     device_type: str,
     firmware_version: str | None,
@@ -1842,6 +1868,27 @@ class Lock(Device):
         )
         if self.access_codes is not None:
             self.access_codes.clear()
+
+    def set_name(self, name: str) -> None:
+        """Renames the lock.
+
+        :param name: The new non-blank name for the lock.
+        :type name: str
+        :raise ValueError: When ``name`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        normalized = validate_lock_name(name)
+        if not self._auth:
+            raise NotAuthenticatedError
+        resp = send(self._auth, request.put_lock_name(self.device_id, normalized))
+        body = response_json_or_none(resp)
+        if is_full_lock_json(body):
+            self._update_with(body)
+        else:
+            self.name = normalized
 
     def set_beeper(self, enabled: bool):
         """Sets the beeper_enabled setting.

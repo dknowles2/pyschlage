@@ -371,6 +371,42 @@ class TestLockState:
             await schlage.set_locked(ble_lock_snapshot, False)
         assert excinfo.value.status_code == 504
 
+    @pytest.mark.parametrize("name", ["", "   ", "\t\n", None])
+    async def test_set_name_rejects_blank(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        name: Any,
+    ) -> None:
+        with pytest.raises(ValueError, match="non-empty string"):
+            await schlage.set_name(wifi_lock_snapshot, name)
+        assert transport.requests == []
+
+    async def test_set_name_full_response(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_json: dict[str, Any],
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        updated_json = {**wifi_lock_json, "name": "Front Door"}
+        transport.returns(updated_json)
+        updated = await schlage.set_name(wifi_lock_snapshot, "  Front Door  ")
+        assert transport.request == request.put_lock_name("__wifi_uuid__", "Front Door")
+        assert updated.name == "Front Door"
+
+    async def test_set_name_sparse_response_and_sense(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns({})
+        updated = await schlage.set_name(ble_lock_snapshot, "Side Door")
+        assert transport.request == request.put_lock_name("__ble_uuid__", "Side Door")
+        assert updated.name == "Side Door"
+
     async def test_set_beeper(
         self,
         schlage: Schlage,

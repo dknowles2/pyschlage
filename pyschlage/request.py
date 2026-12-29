@@ -196,6 +196,14 @@ def put_lock_attributes(device_id: str, attributes: dict[str, Any]) -> Request:
     return Request("put", f"devices/{device_id}", json={"attributes": attributes})
 
 
+def put_lock_name(device_id: str, name: str) -> Request:
+    """Returns a request that renames a lock.
+
+    :meta private:
+    """
+    return Request("put", f"devices/{device_id}", json={"name": name})
+
+
 def send_command(device_id: str, command: str, data: dict[str, Any]) -> Request:
     """Returns a request that sends a command to a device.
 

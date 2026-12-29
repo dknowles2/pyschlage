@@ -934,6 +934,43 @@ class TestLock:
             },
         )
 
+    @pytest.mark.parametrize("name", ["", "   ", "\t\n", None])
+    def test_set_name_rejects_blank(
+        self, mock_auth: Mock, wifi_lock: Lock, name: Any
+    ) -> None:
+        with pytest.raises(ValueError, match="non-empty string"):
+            wifi_lock.set_name(name)
+        with pytest.raises(ValueError, match="non-empty string"):
+            Lock().set_name(name)
+        mock_auth.request.assert_not_called()
+
+    def test_set_name_not_authenticated(self) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().set_name("Front Door")
+
+    def test_set_name_full_response(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any], wifi_lock: Lock
+    ) -> None:
+        updated = deepcopy(wifi_lock_json)
+        updated["name"] = "Front Door"
+        mock_auth.request.return_value = Mock(json=Mock(return_value=updated))
+        wifi_lock.set_name("  Front Door  ")
+        mock_auth.request.assert_called_once_with(
+            "put", "devices/__wifi_uuid__", json={"name": "Front Door"}
+        )
+        assert wifi_lock.name == "Front Door"
+
+    def test_set_name_sparse_response_and_sense(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        mock_auth.request.return_value = Mock(json=Mock(side_effect=ValueError))
+        ble_lock.set_name("Side Door")
+        mock_auth.request.assert_called_once_with(
+            "put", "devices/__ble_uuid__", json={"name": "Side Door"}
+        )
+        assert ble_lock.name == "Side Door"
+
     def test_set_beeper_not_authenticated(self) -> None:
         with pytest.raises(NotAuthenticatedError):
             Lock().set_beeper(True)

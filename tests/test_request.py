@@ -116,6 +116,14 @@ class TestMaintenanceRequests:
             },
         )
 
+    def test_put_lock_name(self) -> None:
+        req = request.put_lock_name("__device_uuid__", "Front Door")
+        assert req == request.Request(
+            "put",
+            "devices/__device_uuid__",
+            json={"name": "Front Door"},
+        )
+
     def test_clear_history(self) -> None:
         req = request.clear_history("__device_uuid__", cat="__cat__", user_id="__uid__")
         assert req == request.Request(
