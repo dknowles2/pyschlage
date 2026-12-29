@@ -13,7 +13,48 @@ categories:
   - title: '📋 Other changes'
   - title: '🧩 Dependency updates'
     labels:
-      - dependencies  
+      - dependencies
+autolabeler:
+  - labels:
+      - breaking
+    title:
+      - '/^[a-z]+(\([^)]+\))?!:/i'
+    body:
+      - '/^BREAKING[ -]CHANGE:/m'
+  - labels:
+      - enhancement
+    title:
+      - '/^feat(\([^)]+\))?!?:/i'
+    branch:
+      - '/^(feat|feature)\/.+/i'
+  - labels:
+      - bug
+    title:
+      - '/^fix(\([^)]+\))?!?:/i'
+    branch:
+      - '/^(fix|bugfix)\/.+/i'
+  - labels:
+      - documentation
+    title:
+      - '/^docs?(\([^)]+\))?!?:/i'
+    branch:
+      - '/^docs?\/.+/i'
+  - labels:
+      - cleanup
+    title:
+      - '/^(refactor|cleanup)(\([^)]+\))?!?:/i'
+  - labels:
+      - chore
+    title:
+      - '/^chore(\([^)]+\))?!?:/i'
+  - labels:
+      - github_actions
+    title:
+      - '/^ci(\([^)]+\))?!?:/i'
+  - labels:
+      - dependencies
+    title:
+      - '/^build\(deps(-dev)?\):/i'
 template: |
   ## What’s Changed
   $CHANGES
