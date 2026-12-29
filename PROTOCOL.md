@@ -2216,9 +2216,9 @@ Keys in a lock-state response map:
 | 17 | operating mode (`LockMode`) |
 | 21 | battery level |
 | 25 | door state (`DoorState`) |
-| 128 | dual-door pairing state |
-| 129 | dual-door paired MAC address |
-| 130 | dual-door config |
+| 128 | dual-door pairing state (uint: `0` = unpaired, `1` = paired) |
+| 129 | dual-door paired MAC address (bstr: raw bytes, formatted uppercase colon-separated) |
+| 130 | dual-door config (uint/nint: 3-bit bitmask, or negative sentinel when unconfigured) |
 
 `SimpleDataUtility` reads these keys. The same getters read the lock-state
 read and the reply to a lock or unlock. Each getter first checks
