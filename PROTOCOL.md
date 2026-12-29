@@ -406,6 +406,15 @@ LockMode         0 UNKNOWN, 1 SCHLAGE, 2 HOMEKIT, 3 SIMULTANEOUS
 
 `pyschlage` maps `LOCKED` and `DEADLOCKED` to locked, `UNLOCKED` and
 `PASSAGE_MODE` to unlocked, and `JAMMED` and `MOTOR_JAMMED` to jammed.
+`UNKNOWN`, `INVALID` and a missing `lockState` give `None` for `is_locked`
+and `is_jammed`.
+
+`SenseDeviceAttributes.Model` has four `modelName` values (`BE479CAM619`,
+`BE479CEN619`, `BE489CAM619`, `BE489CEN619`) and maps all other values to
+`INVALID`. These are not all the values that occur. A real `be489wifi`
+reports `BE489WB1 619`. Also, `isValidModelName()`, which the app uses to
+parse a commissioning QR code, accepts all strings that contain `be489`,
+`be499`, `fe789`, `be459` or `be889`.
 
 #### Built-in alarm configuration
 
@@ -438,15 +447,6 @@ attribute `10` (`ALARM_SENSITIVITY`). `BleSaveSettings` does not write
 `Lock.set_alarm_mode()` (sync) and `pyschlage.aio.Schlage.set_alarm_mode()`
 (async), and BLE writes via `BleBackend.set_setting()` with
 `Setting.ALARM_SELECTION` and `Setting.ALARM_SENSITIVITY`.
-`UNKNOWN`, `INVALID` and a missing `lockState` give `None` for `is_locked`
-and `is_jammed`.
-
-`SenseDeviceAttributes.Model` has four `modelName` values (`BE479CAM619`,
-`BE479CEN619`, `BE489CAM619`, `BE489CEN619`) and maps all other values to
-`INVALID`. These are not all the values that occur. A real `be489wifi`
-reports `BE489WB1 619`. Also, `isValidModelName()`, which the app uses to
-parse a commissioning QR code, accepts all strings that contain `be489`,
-`be499`, `fe789`, `be459` or `be889`.
 
 ### Remote commands
 
