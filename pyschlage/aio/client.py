@@ -358,8 +358,11 @@ class Schlage:
         """Clears activity logs for the lock.
 
         WiFi locks send ``DELETE devices/{deviceId}/logs``; non-WiFi (bridged
-        Sense) locks send the ``clearhistory`` remote command. Note that neither
-        endpoint has a UI caller in the Schlage Home 8.2.0 app.
+        Sense) locks send the ``clearhistory`` remote command. Neither endpoint
+        has a UI caller in the Schlage Home 8.2.0 app. The ``clearhistory``
+        payload is inferred by analogy with ``updatelockdatetime`` (no factory
+        method exists in 8.2.0), and bridged-lock log clearing is untested
+        against the live service.
 
         :param lock: The lock whose logs should be cleared.
         :type lock: pyschlage.aio.Lock

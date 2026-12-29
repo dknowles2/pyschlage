@@ -1038,8 +1038,11 @@ class Lock(Device):
         """Clears activity logs for the lock.
 
         WiFi locks send ``DELETE devices/{deviceId}/logs``; non-WiFi (bridged
-        Sense) locks send the ``clearhistory`` remote command. Note that neither
-        endpoint has a UI caller in the Schlage Home 8.2.0 app.
+        Sense) locks send the ``clearhistory`` remote command. Neither endpoint
+        has a UI caller in the Schlage Home 8.2.0 app. The ``clearhistory``
+        payload is inferred by analogy with ``updatelockdatetime`` (no factory
+        method exists in 8.2.0), and bridged-lock log clearing is untested
+        against the live service.
 
         :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
             authenticated.
@@ -1071,6 +1074,8 @@ class Lock(Device):
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
+        # Reject unsupported lock types before checking auth, matching
+        # set_auto_lock_time() and set_schedules().
         if self._is_wifi_lock():
             raise ValueError(
                 "Updating lock datetime is only supported on bridged (non-WiFi) locks."

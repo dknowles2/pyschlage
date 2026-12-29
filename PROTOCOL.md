@@ -414,7 +414,7 @@ differently):
 | `deleteaccesscode` | `pyschlage` uses this. |
 | `deleteallaccesscodes` | |
 | `gethistory` | |
-| `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0. |
+| `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0, and the `clearhistory` `data` shape is inferred/unverified (no factory method in 8.2.0). |
 | `updatelockdatetime` | `pyschlage` uses this for non-WiFi (bridged Sense) locks. Not supported on WiFi locks. |
 | `updatelockfirmware` | |
 | `linklock` / `unlinklock` | Dual-door pairing. |
@@ -467,7 +467,9 @@ does not change the state of the lock. It raises `UnknownError` with
 On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
 `{"statusCode": int, "error": str, "failureMessage": {"errorCode": str,
 "errorMessage": str}}` into `RemoteCommandException`, and synthesizes
-`RemoteCommandException(statusCode=504)` on HTTP 504.
+`RemoteCommandException(statusCode=504)` on HTTP 504. Note that `pyschlage`
+only reads a top-level `message` key (falling back to the HTTP reason phrase),
+so `failureMessage.errorMessage` is not surfaced in `UnknownError`.
 
 #### Maintenance commands
 
@@ -477,13 +479,16 @@ On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
     `DELETE devices/{deviceId}/logs` (`LockHistoryApi.clearAllHistory`, no
     query params, no body, empty response). `LockHistoryApiService` checks that
     `userId` is non-empty, but does not send it on the wire.
-  - Bridged Sense locks (`SenseRemoteDeviceService`) use
+  - Bridged Sense locks (`SenseRemoteDeviceService`) send
     `POST devices/{deviceId}/commands` with
-    `{"name": "clearhistory", "data": {"deviceId": ..., "CAT": ..., "userId": ...}}`
-    (the legacy command counterpart to `gethistory`).
+    `{"name": "clearhistory", "data": {"deviceId": ..., "CAT": ..., "userId": ...}}`.
+    **Inferred/unverified:** `RemoteCommandType.CLEAR_HISTORY` exists only as
+    an enum constant in 8.2.0 with no `RemoteCommand` factory method, so the
+    `data` payload is inferred by analogy with `updatelockdatetime` (the
+    legacy command counterpart to `gethistory`). Bridged-lock log clearing is
+    untested against the live service.
   - Both `DELETE devices/{deviceId}/logs` and `RemoteCommandType.CLEAR_HISTORY`
-    have **zero UI callers** in Schlage Home 8.2.0 (`CLEAR_HISTORY` exists only
-    as an enum constant with no `RemoteCommand` factory method).
+    have **zero UI callers** in Schlage Home 8.2.0.
 - **Update lock datetime (`updatelockdatetime`)**:
   - `RemoteCommand.updateDateTime(SenseDevice, userId)` sends
     `POST devices/{deviceId}/commands` with
