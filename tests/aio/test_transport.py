@@ -330,17 +330,71 @@ class TestErrors:
         self, transport: AiohttpTransport, service: FakeService, status: int
     ) -> None:
         service.status = status
-        service.body = {"message": "nope"}
-        with pytest.raises(NotAuthorizedError, match="nope"):
+        service.body = {
+            "failureMessage": {"errorCode": "E_AUTH", "errorMessage": "nope"}
+        }
+        with pytest.raises(NotAuthorizedError, match="nope") as excinfo:
             await transport.send(Request("get", "devices"))
+        assert excinfo.value.status_code == status
+        assert excinfo.value.error_code == "E_AUTH"
 
     async def test_unknown_error_uses_message(
         self, transport: AiohttpTransport, service: FakeService
     ) -> None:
         service.status = 500
         service.body = {"message": "boom"}
-        with pytest.raises(UnknownError, match="boom"):
+        with pytest.raises(UnknownError, match="boom") as excinfo:
             await transport.send(Request("get", "devices"))
+        assert excinfo.value.error_code is None
+
+    @pytest.mark.parametrize(
+        ("body", "want_message", "want_error_code"),
+        [
+            (
+                {
+                    "statusCode": 500,
+                    "error": "Internal Server Error",
+                    "failureMessage": {
+                        "errorCode": "LOCK_BUSY",
+                        "errorMessage": "Lock is busy",
+                    },
+                },
+                "Lock is busy",
+                "LOCK_BUSY",
+            ),
+            (
+                {
+                    "statusCode": 504,
+                    "error": "Gateway Timeout",
+                    "failureMessage": {"errorCode": 504, "errorMessage": ""},
+                },
+                "Gateway Timeout",
+                "504",
+            ),
+            (
+                {
+                    "statusCode": 500,
+                    "failureMessage": {"errorCode": "E_FAIL"},
+                },
+                "Internal Server Error",
+                "E_FAIL",
+            ),
+        ],
+    )
+    async def test_unknown_error_parses_command_failure_message(
+        self,
+        transport: AiohttpTransport,
+        service: FakeService,
+        body: Any,
+        want_message: str,
+        want_error_code: str | None,
+    ) -> None:
+        service.status = 500
+        service.body = body
+        with pytest.raises(UnknownError, match=want_message) as excinfo:
+            await transport.send(Request("post", "devices/abc/commands"))
+        assert excinfo.value.status_code == 500
+        assert excinfo.value.error_code == want_error_code
 
     async def test_unknown_error_without_message(
         self, transport: AiohttpTransport, service: FakeService

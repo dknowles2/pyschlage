@@ -489,9 +489,15 @@ does not change the state of the lock. It raises `UnknownError` with
 On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
 `{"statusCode": int, "error": str, "failureMessage": {"errorCode": str,
 "errorMessage": str}}` into `RemoteCommandException`, and synthesizes
-`RemoteCommandException(statusCode=504)` on HTTP 504. Note that `pyschlage`
-only reads a top-level `message` key (falling back to the HTTP reason phrase),
-so `failureMessage.errorMessage` is not surfaced in `UnknownError`.
+`RemoteCommandException(statusCode=504)` on HTTP 504. Both the sync (`Auth`)
+and async (`AiohttpTransport`) layers extract the error message in precedence
+order `message` -> `failureMessage.errorMessage` -> `error` -> HTTP reason
+phrase, raise `NotAuthorizedError` on HTTP 401/403, and expose `status_code`
+and `failureMessage.errorCode` (`error_code`) on both `NotAuthorizedError`
+and `UnknownError`. Note that the Android app only logs out on HTTP 401
+(`SenseRetrofitBuilder.logoutOn401()`) and treats HTTP 403 like a revoked
+guest share (similar to 404); callers of `pyschlage` can inspect
+`NotAuthorizedError.status_code` to distinguish 401 from 403.
 
 #### Maintenance commands
 
