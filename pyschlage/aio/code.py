@@ -101,6 +101,13 @@ class AccessCode:
     disabled: bool = False
     """Whether the code is disabled."""
 
+    source: int | None = None
+    """Source of the access code, if reported by the lock.
+
+    Values greater than ``1`` indicate a HomeKit access code. Read-only;
+    not sent when updating a code.
+    """
+
     _notification: Notification | None = field(default=None, repr=False, compare=False)
 
     _json: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
