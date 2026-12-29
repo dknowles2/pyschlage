@@ -134,6 +134,7 @@ class LockAttributesJson(TypedDict, total=False):
     scheduleParams: list[ScheduleParamJson] | None
     supportedFeatures: dict[str, Any] | None
     diagnostics: dict[str, Any] | None
+    timezone: int | float | None
     SAT: str
 
 

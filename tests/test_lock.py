@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import Mock, call, patch
 
@@ -41,6 +41,7 @@ class TestLock:
         assert lock.auto_lock_time == 0
         assert lock.firmware_version == "10.00.00264232"
         assert lock.mac_address == "AA:BB:CC:00:11:22"
+        assert lock.timezone == timezone(timedelta(hours=-5))
         assert lock.users == {
             "user-uuid": User("asdf", "asdf@asdf.com", "user-uuid", "owner"),
             "foo-bar-uuid": User("Foo Bar", "foo@bar.xyz", "foo-bar-uuid", "guest"),
@@ -124,6 +125,90 @@ class TestLock:
         assert lock.door_state is None
         assert lock.alarm_mode is None
         assert lock.operating_mode is None
+        assert lock.timezone is None
+
+    @pytest.mark.parametrize(
+        ("raw_tz", "want_tz"),
+        [
+            (0, UTC),
+            (0.0, UTC),
+            (-16, timezone(timedelta(hours=-4))),
+            (-20, timezone(timedelta(hours=-5))),
+            (-20.0, timezone(timedelta(hours=-5))),
+            (-14, timezone(timedelta(hours=-3, minutes=-30))),
+            (22, timezone(timedelta(hours=5, minutes=30))),
+            (22.0, timezone(timedelta(hours=5, minutes=30))),
+            (23, timezone(timedelta(hours=5, minutes=45))),
+            (-48, timezone(timedelta(hours=-12))),
+            (56, timezone(timedelta(hours=14))),
+        ],
+    )
+    def test_from_json_timezone_valid(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        raw_tz: float,
+        want_tz: timezone,
+    ) -> None:
+        lock_json["attributes"]["timezone"] = raw_tz
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.timezone == want_tz
+
+    @pytest.mark.parametrize(
+        "raw_tz",
+        [
+            None,
+            True,
+            False,
+            -20.5,
+            0.25,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "-20",
+            -999,
+            -60,
+            -49,
+            57,
+        ],
+    )
+    def test_from_json_timezone_invalid(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        raw_tz: Any,
+    ) -> None:
+        lock_json["attributes"]["timezone"] = raw_tz
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.timezone is None
+
+    def test_from_json_timezone_missing_in_attributes(
+        self, mock_auth: Mock, lock_json: dict[str, Any]
+    ) -> None:
+        # Even if top-level timezone is present, only attributes.timezone is read.
+        del lock_json["attributes"]["timezone"]
+        assert lock_json["timezone"] == -20
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.timezone is None
+
+    def test_from_json_timezone_suppressed_for_sense_and_bridged(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        ble_lock_json: dict[str, Any],
+    ) -> None:
+        # Bridged Sense fixture (be479 + relatedDevices + bogus -60).
+        assert Lock.from_json(mock_auth, ble_lock_json).timezone is None
+
+        # Standalone Sense (be479, no relatedDevices) with valid offset is suppressed.
+        ble_lock_json["relatedDevices"] = []
+        ble_lock_json["attributes"]["timezone"] = -20
+        assert Lock.from_json(mock_auth, ble_lock_json).timezone is None
+
+        # Non-Sense lock with relatedDevices (bridged) is also suppressed.
+        lock_json["relatedDevices"] = [{"deviceId": "__bridge_uuid__"}]
+        lock_json["attributes"]["timezone"] = -20
+        assert Lock.from_json(mock_auth, lock_json).timezone is None
 
     @pytest.mark.parametrize(
         ("raw_length", "want_length"),
