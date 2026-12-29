@@ -3,7 +3,10 @@ from __future__ import annotations
 from typing import Any
 from unittest import mock
 
+import pytest
+
 from pyschlage import api
+from pyschlage.exceptions import NotAuthorizedError, UnknownError
 
 
 def test_locks(mock_auth: mock.Mock, lock_json: dict[str, Any]) -> None:
@@ -88,3 +91,36 @@ def test_users(mock_auth: mock.Mock, lock_users_json: list[dict]) -> None:
     users = schlage.users()
     assert len(users) == 2
     mock_auth.request.assert_called_once_with("get", "users")
+
+
+def test_ping_bridge_reachable(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    assert schlage.ping_bridge("__bridge_uuid__") is True
+    mock_auth.request.assert_called_once_with(
+        "post",
+        "devices/__bridge_uuid__/commands",
+        json={"name": "pingbridge", "data": {}},
+    )
+
+
+def test_ping_bridge_timeout_returns_false(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.side_effect = UnknownError("Gateway Timeout", status_code=504)
+    assert schlage.ping_bridge("__bridge_uuid__") is False
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 500, None])
+def test_ping_bridge_propagates_non_504_unknown_error(
+    mock_auth: mock.Mock, status_code: int | None
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.side_effect = UnknownError("boom", status_code=status_code)
+    with pytest.raises(UnknownError, match="boom"):
+        schlage.ping_bridge("__bridge_uuid__")
+
+
+def test_ping_bridge_propagates_not_authorized(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.side_effect = NotAuthorizedError("denied")
+    with pytest.raises(NotAuthorizedError, match="denied"):
+        schlage.ping_bridge("__bridge_uuid__")

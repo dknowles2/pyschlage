@@ -354,6 +354,93 @@ class Schlage:
         """
         return Lock.keypad_disabled(await self.get_logs(lock))
 
+    async def clear_logs(self, lock: Lock) -> None:
+        """Clears activity logs for the lock.
+
+        WiFi locks send ``DELETE devices/{deviceId}/logs``; non-WiFi (bridged
+        Sense) locks send the ``clearhistory`` remote command. Note that neither
+        endpoint has a UI caller in the Schlage Home 8.2.0 app.
+
+        :param lock: The lock whose logs should be cleared.
+        :type lock: pyschlage.aio.Lock
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if lock.is_wifi_lock:
+            await self._transport.send(request.delete_logs(lock.device_id))
+        else:
+            await self._transport.send(
+                request.clear_history(
+                    lock.device_id, cat=lock.cat, user_id=self._user_id
+                )
+            )
+
+    # -- Maintenance -------------------------------------------------------
+
+    async def update_lock_datetime(self, lock: Lock) -> None:
+        """Synchronizes a bridged lock's clock with the cloud/bridge current time.
+
+        Only supported on bridged (non-WiFi) locks such as Schlage Sense.
+        WiFi locks synchronize their own clock and do not support the
+        ``updatelockdatetime`` command.
+
+        :param lock: The lock whose clock should be synchronized.
+        :type lock: pyschlage.aio.Lock
+        :raise ValueError: When called on a WiFi lock.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if lock.is_wifi_lock:
+            raise ValueError(
+                "Updating lock datetime is only supported on bridged (non-WiFi) locks."
+            )
+        await self._transport.send(
+            request.update_lock_datetime(
+                lock.device_id, cat=lock.cat, user_id=self._user_id
+            )
+        )
+
+    async def ping_lock(self, lock: Lock | str) -> bool:
+        """Pings a lock to check whether it is reachable.
+
+        Sends the ``pinglock`` command (used by the Schlage app for WiFi locks;
+        skipped for guest users in the app). Returns ``True`` on HTTP 2xx and
+        ``False`` on HTTP 504 (Gateway Timeout); other errors propagate.
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :rtype: bool
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
+        """
+        try:
+            await self._transport.send(request.ping_lock(_device_id(lock)))
+        except UnknownError as ex:
+            if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
+                return False
+            raise
+        return True
+
+    async def ping_bridge(self, bridge_device_id: str) -> bool:
+        """Pings a Wi-Fi bridge (adapter) to check whether it is reachable.
+
+        Sends the ``pingbridge`` command. Returns ``True`` on HTTP 2xx and
+        ``False`` on HTTP 504 (Gateway Timeout); other errors propagate.
+
+        :param bridge_device_id: The device ID of the Wi-Fi bridge.
+        :type bridge_device_id: str
+        :rtype: bool
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
+        """
+        try:
+            await self._transport.send(request.ping_bridge(bridge_device_id))
+        except UnknownError as ex:
+            if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
+                return False
+            raise
+        return True
+
     # -- Access codes ------------------------------------------------------
 
     async def get_access_codes(self, lock: Lock) -> list[AccessCode]:

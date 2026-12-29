@@ -10,7 +10,11 @@ import pytest
 
 from pyschlage.code import AccessCode, DaysOfWeek
 from pyschlage.device import AlarmMode, BatteryState, DoorState, OperatingMode
-from pyschlage.exceptions import NotAuthenticatedError, UnknownError
+from pyschlage.exceptions import (
+    NotAuthenticatedError,
+    NotAuthorizedError,
+    UnknownError,
+)
 from pyschlage.lock import AUTO_LOCK_TIMES, Lock, LockSchedule, SupportedFeatures
 from pyschlage.log import LockLog
 from pyschlage.notification import Notification
@@ -2004,3 +2008,93 @@ class TestScheduledLocking:
         cred.delete()
         assert new_id not in lock.credentials
         assert lock.credentials == {}
+
+
+class TestMaintenance:
+    def test_clear_logs_wifi(self, mock_auth: Mock, wifi_lock: Lock) -> None:
+        wifi_lock.clear_logs()
+        mock_auth.request.assert_called_once_with(
+            "delete", "devices/__wifi_uuid__/logs"
+        )
+
+    def test_clear_logs_sense(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        ble_lock.clear_logs()
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "devices/__ble_uuid__/commands",
+            json={
+                "name": "clearhistory",
+                "data": {
+                    "CAT": "abcdef",
+                    "deviceId": "__ble_uuid__",
+                    "userId": "<user-id>",
+                },
+            },
+        )
+
+    def test_clear_logs_unauthenticated(self) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().clear_logs()
+
+    def test_update_datetime_sense(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        ble_lock.update_datetime()
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "devices/__ble_uuid__/commands",
+            json={
+                "name": "updatelockdatetime",
+                "data": {
+                    "CAT": "abcdef",
+                    "deviceId": "__ble_uuid__",
+                    "userId": "<user-id>",
+                },
+            },
+        )
+
+    def test_update_datetime_wifi_raises(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        with pytest.raises(ValueError, match="bridged"):
+            wifi_lock.update_datetime()
+        mock_auth.request.assert_not_called()
+
+    def test_update_datetime_unauthenticated(self) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock(device_type="be479").update_datetime()
+
+    def test_ping_reachable(self, mock_auth: Mock, wifi_lock: Lock) -> None:
+        assert wifi_lock.ping() is True
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "devices/__wifi_uuid__/commands",
+            json={"name": "pinglock", "data": {}},
+        )
+
+    def test_ping_timeout_returns_false(self, mock_auth: Mock, wifi_lock: Lock) -> None:
+        mock_auth.request.side_effect = UnknownError("Gateway Timeout", status_code=504)
+        assert wifi_lock.ping() is False
+
+    @pytest.mark.parametrize("status_code", [401, 403, 500, None])
+    def test_ping_propagates_non_504_unknown_error(
+        self, mock_auth: Mock, wifi_lock: Lock, status_code: int | None
+    ) -> None:
+        mock_auth.request.side_effect = UnknownError("boom", status_code=status_code)
+        with pytest.raises(UnknownError, match="boom"):
+            wifi_lock.ping()
+
+    def test_ping_propagates_not_authorized(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.side_effect = NotAuthorizedError("denied")
+        with pytest.raises(NotAuthorizedError, match="denied"):
+            wifi_lock.ping()
+
+    def test_ping_unauthenticated(self) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().ping()

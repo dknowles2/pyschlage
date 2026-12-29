@@ -36,3 +36,57 @@ class TestGetCredentials:
         assert req == request.Request(
             "get", "devices/__device_uuid__/storage/fob/", params={"limit": 250}
         )
+
+
+class TestMaintenanceRequests:
+    def test_delete_logs(self) -> None:
+        req = request.delete_logs("__device_uuid__")
+        assert req == request.Request("delete", "devices/__device_uuid__/logs")
+
+    def test_clear_history(self) -> None:
+        req = request.clear_history("__device_uuid__", cat="__cat__", user_id="__uid__")
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            json={
+                "name": "clearhistory",
+                "data": {
+                    "CAT": "__cat__",
+                    "deviceId": "__device_uuid__",
+                    "userId": "__uid__",
+                },
+            },
+        )
+
+    def test_update_lock_datetime(self) -> None:
+        req = request.update_lock_datetime(
+            "__device_uuid__", cat="__cat__", user_id="__uid__"
+        )
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            json={
+                "name": "updatelockdatetime",
+                "data": {
+                    "CAT": "__cat__",
+                    "deviceId": "__device_uuid__",
+                    "userId": "__uid__",
+                },
+            },
+        )
+
+    def test_ping_lock(self) -> None:
+        req = request.ping_lock("__device_uuid__")
+        assert req == request.Request(
+            "post",
+            "devices/__device_uuid__/commands",
+            json={"name": "pinglock", "data": {}},
+        )
+
+    def test_ping_bridge(self) -> None:
+        req = request.ping_bridge("__bridge_uuid__")
+        assert req == request.Request(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={"name": "pingbridge", "data": {}},
+        )

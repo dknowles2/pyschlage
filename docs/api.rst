@@ -176,9 +176,9 @@ Lock writes go through a :class:`LockBackend <pyschlage.aio.LockBackend>`.
 The backend connects to the lock to change it. The library can use the cloud
 service or a direct Bluetooth LE connection. Both backends take and return
 snapshots, so the result does not show which backend was used. A backend has
-only the operations that all backends can do. Access codes, logs, users and
-notifications are available only from the cloud, so they are on
-:class:`Schlage <pyschlage.aio.Schlage>`.
+only the operations that all backends can do. Access codes, logs, users,
+notifications and maintenance commands are available only from the cloud, so
+they are on :class:`Schlage <pyschlage.aio.Schlage>`.
 
 .. autoclass:: pyschlage.aio.LockBackend
    :members:

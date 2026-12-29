@@ -15,7 +15,7 @@ from pyschlage.aio.credential import Credential
 from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.device import AlarmMode
-from pyschlage.exceptions import UnknownError
+from pyschlage.exceptions import NotAuthorizedError, UnknownError
 from pyschlage.lock import LockSchedule, LockStateMetadata
 from pyschlage.log import KEYPAD_DISABLED_INVALID_CODE
 from pyschlage.notification import ON_BATTERY_LOW, ON_UNLOCK_ACTION
@@ -1005,3 +1005,126 @@ class TestCredentials:
                 "__other_uuid__", request.DELETE_ALL_FOBS, {"fobId": ""}
             ),
         ]
+
+
+class TestMaintenance:
+    async def test_clear_logs_wifi(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.clear_logs(wifi_lock_snapshot)
+        assert transport.request == request.delete_logs("__wifi_uuid__")
+
+    async def test_clear_logs_sense(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.clear_logs(ble_lock_snapshot)
+        assert transport.request == request.clear_history(
+            "__ble_uuid__", cat="abcdef", user_id=USER_ID
+        )
+
+    async def test_update_lock_datetime_sense(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.update_lock_datetime(ble_lock_snapshot)
+        assert transport.request == request.update_lock_datetime(
+            "__ble_uuid__", cat="abcdef", user_id=USER_ID
+        )
+
+    async def test_update_lock_datetime_wifi_raises(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="bridged"):
+            await schlage.update_lock_datetime(wifi_lock_snapshot)
+        assert transport.requests == []
+
+    async def test_ping_lock_reachable(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        assert await schlage.ping_lock(wifi_lock_snapshot) is True
+        assert await schlage.ping_lock("__other_uuid__") is True
+        assert transport.requests == [
+            request.ping_lock("__wifi_uuid__"),
+            request.ping_lock("__other_uuid__"),
+        ]
+
+    async def test_ping_lock_timeout_returns_false(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(UnknownError("Gateway Timeout", status_code=504))
+        assert await schlage.ping_lock(wifi_lock_snapshot) is False
+
+    @pytest.mark.parametrize("status_code", [401, 403, 500, None])
+    async def test_ping_lock_propagates_non_504_unknown_error(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        status_code: int | None,
+    ) -> None:
+        transport.returns(UnknownError("boom", status_code=status_code))
+        with pytest.raises(UnknownError, match="boom"):
+            await schlage.ping_lock(wifi_lock_snapshot)
+
+    async def test_ping_lock_propagates_not_authorized(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(NotAuthorizedError("denied"))
+        with pytest.raises(NotAuthorizedError, match="denied"):
+            await schlage.ping_lock(wifi_lock_snapshot)
+
+    async def test_ping_bridge_reachable(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+    ) -> None:
+        assert await schlage.ping_bridge("__bridge_uuid__") is True
+        assert transport.request == request.ping_bridge("__bridge_uuid__")
+
+    async def test_ping_bridge_timeout_returns_false(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+    ) -> None:
+        transport.returns(UnknownError("Gateway Timeout", status_code=504))
+        assert await schlage.ping_bridge("__bridge_uuid__") is False
+
+    @pytest.mark.parametrize("status_code", [401, 403, 500, None])
+    async def test_ping_bridge_propagates_non_504_unknown_error(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        status_code: int | None,
+    ) -> None:
+        transport.returns(UnknownError("boom", status_code=status_code))
+        with pytest.raises(UnknownError, match="boom"):
+            await schlage.ping_bridge("__bridge_uuid__")
+
+    async def test_ping_bridge_propagates_not_authorized(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+    ) -> None:
+        transport.returns(NotAuthorizedError("denied"))
+        with pytest.raises(NotAuthorizedError, match="denied"):
+            await schlage.ping_bridge("__bridge_uuid__")
