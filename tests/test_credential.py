@@ -84,7 +84,7 @@ class TestCredential:
             "friendlyName": "Spare",
             "disabled": 1,
             "credential": "abcd",
-            "credentialLength": 4,
+            "credentialLength": -1,
             "credType": 0,
             "notificationEnabled": True,
             "notificationId": "",
@@ -186,6 +186,73 @@ class TestCredential:
         assert cred.credential_type == CredentialType.KEY_FOB
         assert cred.disabled is True
         assert cred.schedule is None
+
+    def test_from_json_malformed_types(
+        self,
+        mock_auth: Mock,
+        credential_json: dict[str, Any],
+        wifi_device: Device,
+    ) -> None:
+        json = deepcopy(credential_json)
+        json["friendlyName"] = None
+        json["fobId"] = 5
+        json["disabled"] = "0"
+        cred = Credential.from_json(mock_auth, json, wifi_device)
+        assert cred.name == ""
+        assert cred.credential_id == ""
+        assert cred.disabled is False
+
+        json["disabled"] = 2
+        assert Credential.from_json(mock_auth, json, wifi_device).disabled is False
+
+        json["disabled"] = 1
+        assert Credential.from_json(mock_auth, json, wifi_device).disabled is True
+
+    @pytest.mark.parametrize(
+        "bad_fields",
+        [
+            {"schedule1": {"daysOfWeek": "7F"}},
+            {
+                "schedule1": {
+                    "daysOfWeek": "ZZ",
+                    "startHour": 0,
+                    "startMinute": 0,
+                    "endHour": 23,
+                    "endMinute": 59,
+                }
+            },
+            {"schedule1": "not-a-dict"},
+            {"activationSecs": "100"},
+            {"activationSecs": True},
+            {"expirationSecs": "200"},
+            {"activationSecs": 10**20, "expirationSecs": 10**20},
+        ],
+    )
+    def test_from_json_bad_schedule_falls_back_to_none(
+        self,
+        mock_auth: Mock,
+        credential_json: dict[str, Any],
+        wifi_device: Device,
+        bad_fields: dict[str, Any],
+    ) -> None:
+        json = deepcopy(credential_json)
+        json.update(bad_fields)
+        cred = Credential.from_json(mock_auth, json, wifi_device)
+        assert cred.schedule is None
+
+    def test_credential_length_sentinel_round_trips_as_minus_one(
+        self,
+        mock_auth: Mock,
+        credential_json: dict[str, Any],
+        wifi_device: Device,
+    ) -> None:
+        json = deepcopy(credential_json)
+        json["credential"] = 123456
+        json["credentialLength"] = -1
+        cred = Credential.from_json(mock_auth, json, wifi_device)
+        assert cred.credential == "123456"
+        assert cred.credential_length is None
+        assert cred.to_json()["credentialLength"] == -1
 
     def test_from_json_zero_expiration_is_no_schedule(
         self,

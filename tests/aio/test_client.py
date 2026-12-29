@@ -841,14 +841,16 @@ class TestCredentials:
             credential_json, device_id="__wifi_uuid__", device_type="gselentwifi"
         )
         updated = replace(cred, name="Renamed Fob", notify_on_use=True)
+        updated_resp = dict(credential_json, fobId="server-returned-fob-id")
         notif_resp = dict(
             notification_json,
-            notificationId=f"{USER_ID}_{cred.credential_id}",
+            notificationId=f"{USER_ID}_server-returned-fob-id",
             filterValue="Renamed Fob",
         )
-        transport.returns(credential_json, notif_resp)
+        transport.returns(updated_resp, notif_resp)
         saved = await schlage.update_credential(updated)
         assert saved.name == "Renamed Fob"
+        assert saved.credential_id == "server-returned-fob-id"
         assert saved._notification is not None
         assert saved._notification.filter_value == "Renamed Fob"
         assert transport.requests == [
@@ -860,7 +862,7 @@ class TestCredentials:
             request.create_notification(
                 "__wifi_uuid__",
                 {
-                    "notificationId": f"{USER_ID}_{cred.credential_id}",
+                    "notificationId": f"{USER_ID}_server-returned-fob-id",
                     "devicetypeId": "gselentwifi",
                     "notificationDefinitionId": ON_UNLOCK_ACTION,
                     "active": True,

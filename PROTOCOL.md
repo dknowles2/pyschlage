@@ -521,8 +521,8 @@ routing). Maximum capacity is **250** credentials per lock.
 | `credentialLength` | int | Credential length (default `-1` when unset; e.g. `16` for cached fobs). |
 | `credType` | int | `CredentialType` ordinal (default `-1`; `LockFobApiService` sets `0` on read). |
 | `disabled` | int (bool) | `1` for disabled, `0` for enabled (`BooleanIntegerElement`). |
-| `activationSecs` | int | Local wall-clock epoch seconds; `0` or `0xFFFFFFFF` means no start. |
-| `expirationSecs` | int | Local wall-clock epoch seconds; `0` or `0xFFFFFFFF` means no end. |
+| `activationSecs` | int | Epoch seconds (`LocalDateTimeLongElement` encodes the lock-local `LocalDateTime` using UTC offset 0, matching access-code `TemporarySchedule`; `0` or `0xFFFFFFFF` means no start). |
+| `expirationSecs` | int | Epoch seconds (`LocalDateTimeLongElement` encodes the lock-local `LocalDateTime` using UTC offset 0, matching access-code `TemporarySchedule`; `0` or `0xFFFFFFFF` means no end). |
 | `schedule1`, `schedule2` | object or null | `{daysOfWeek, startHour, startMinute, endHour, endMinute}`. |
 | `accessCode`, `accessCodeLength`, `accessCodeSource` | various | Shared model fields for BLE / access-code conversion; not used by cloud fob responses. |
 

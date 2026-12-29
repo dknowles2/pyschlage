@@ -15,6 +15,7 @@ from .common import redact, send
 from .credential import (
     DEFAULT_CREDENTIAL_LIMIT,
     Credential,
+    extract_credential_id,
     find_credential_by_id,
     match_credential_for_log,
 )
@@ -930,8 +931,9 @@ class Lock(Device):
 
         :param include_access_codes: Whether to also refresh access codes.
             If False, access codes from a previous fetch are kept.
-        :param include_credentials: Whether to also refresh key fob credentials.
-            If False, credentials from a previous fetch are kept.
+        :param include_credentials: Whether to also refresh key fob credentials
+            on locks that support them (:attr:`supports_credentials`). Unsupported
+            locks are skipped. If False, credentials from a previous fetch are kept.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
@@ -944,7 +946,7 @@ class Lock(Device):
             self.refresh_access_codes()
         elif prev_access_codes is not None:
             self.access_codes = prev_access_codes
-        if include_credentials:
+        if include_credentials and self.supports_credentials:
             self.refresh_credentials()
         elif prev_credentials is not None:
             self.credentials = prev_credentials
@@ -1106,8 +1108,8 @@ class Lock(Device):
         """
         self.credentials = {}
         for cred in self.get_credentials():
-            assert cred.credential_id is not None
-            self.credentials[cred.credential_id] = cred
+            if cred.credential_id:
+                self.credentials[cred.credential_id] = cred
 
     def get_credentials(self) -> list[Credential]:
         """Fetches the key fob credentials for this lock.
@@ -1128,7 +1130,7 @@ class Lock(Device):
         )
         credentials = []
         for cred_json in resp.json():
-            cred_id = cred_json.get("fobId") or cred_json.get("accesscodeId") or ""
+            cred_id = extract_credential_id(cred_json)
             credential = Credential.from_json(
                 self._auth,
                 cred_json,

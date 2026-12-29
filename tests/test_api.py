@@ -51,25 +51,28 @@ def test_locks_with_credentials(
     credential_json: dict[str, Any],
     notification_json: dict[str, Any],
 ) -> None:
+    encode_json = dict(lock_json, deviceId="__encode_uuid__", devicetypeId="be489wifi")
+    selene_json = dict(
+        lock_json, deviceId="__selene_uuid__", devicetypeId="gselentwifi"
+    )
     schlage = api.Schlage(mock_auth)
     mock_auth.request.side_effect = [
-        mock.Mock(json=mock.Mock(return_value=[lock_json])),
+        mock.Mock(json=mock.Mock(return_value=[encode_json, selene_json])),
         mock.Mock(json=mock.Mock(return_value=[notification_json])),
         mock.Mock(json=mock.Mock(return_value=[credential_json])),
     ]
     locks = schlage.locks(include_credentials=True)
-    assert len(locks) == 1
-    assert locks[0].credentials is not None
-    assert credential_json["fobId"] in locks[0].credentials
+    assert len(locks) == 2
+    assert locks[0].credentials is None
+    assert locks[1].credentials is not None
+    assert credential_json["fobId"] in locks[1].credentials
     mock_auth.request.assert_has_calls(
         [
             mock.call("get", "devices", params={"archetype": "lock"}),
-            mock.call(
-                "get", "notifications", params={"deviceId": lock_json["deviceId"]}
-            ),
+            mock.call("get", "notifications", params={"deviceId": "__selene_uuid__"}),
             mock.call(
                 "get",
-                "devices/__wifi_uuid__/storage/fob/",
+                "devices/__selene_uuid__/storage/fob/",
                 params={"limit": 250},
             ),
         ]

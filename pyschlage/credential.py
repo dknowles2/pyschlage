@@ -89,6 +89,18 @@ def match_credential_for_log(
     return find_credential_by_id(candidate, credentials)
 
 
+def extract_credential_id(json: Mapping[str, Any]) -> str:
+    """Extracts a non-empty string credential ID from ``fobId`` or ``accesscodeId``.
+
+    :meta private:
+    """
+    for key in ("fobId", "accesscodeId"):
+        val = json.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
 def _parse_credential_type(raw: Any) -> CredentialType | int:
     """Parses a wire ``credType`` value without failing on unknown ints."""
     if type(raw) is int:
@@ -108,20 +120,37 @@ def _recurring_schedule_to_fob_json(sched: RecurringSchedule) -> dict[str, Any]:
     return data
 
 
+def _safe_recurring_schedule(raw: Any) -> RecurringSchedule | None:
+    """Parses a RecurringSchedule, returning None on malformed data."""
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return RecurringSchedule.from_json(cast(payload.RecurringScheduleJson, raw))
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def _credential_schedule_from_json(
     json: Mapping[str, Any],
 ) -> MultiRecurringSchedule | TemporarySchedule | RecurringSchedule | None:
     """Parses schedule fields from a credential JSON object."""
     raw_act = json.get("activationSecs")
     raw_exp = json.get("expirationSecs")
+    if (raw_act is not None and type(raw_act) is not int) or (
+        raw_exp is not None and type(raw_exp) is not int
+    ):
+        return None
     act = _MIN_TIME if raw_act is None else raw_act
     exp = _MAX_TIME if raw_exp is None else raw_exp
     if act not in (_MIN_TIME, _MAX_TIME) or exp not in (_MIN_TIME, _MAX_TIME):
-        return TemporarySchedule.from_json(
-            {"activationSecs": act, "expirationSecs": exp}
-        )
-    sched1 = RecurringSchedule.from_json(json.get("schedule1"))
-    sched2 = RecurringSchedule.from_json(json.get("schedule2"))
+        try:
+            return TemporarySchedule.from_json(
+                {"activationSecs": act, "expirationSecs": exp}
+            )
+        except (ValueError, TypeError, OverflowError):
+            return None
+    sched1 = _safe_recurring_schedule(json.get("schedule1"))
+    sched2 = _safe_recurring_schedule(json.get("schedule2"))
     if sched2 is not None:
         return MultiRecurringSchedule(
             sched1 if sched1 is not None else RecurringSchedule(),
@@ -149,7 +178,7 @@ def credential_to_json(
 
     :meta private:
     """
-    cred_len = credential_length if credential_length is not None else len(credential)
+    cred_len = -1 if credential_length is None else credential_length
     cred_type = (
         int(CredentialType.KEY_FOB) if credential_type is None else int(credential_type)
     )
@@ -217,19 +246,23 @@ def credential_fields(
 
     :meta private:
     """
+    raw_name = json.get("friendlyName")
+    name = raw_name if isinstance(raw_name, str) else ""
     raw_credential = json.get("credential")
     credential_str = "" if raw_credential is None else str(raw_credential)
     raw_length = json.get("credentialLength")
     credential_length = (
         raw_length if type(raw_length) is int and raw_length >= 0 else None
     )
+    raw_disabled = json.get("disabled")
+    disabled = raw_disabled is True or (type(raw_disabled) is int and raw_disabled == 1)
     return {
-        "credential_id": json.get("fobId") or json.get("accesscodeId") or "",
-        "name": json.get("friendlyName", ""),
+        "credential_id": extract_credential_id(json),
+        "name": name,
         "credential": credential_str,
         "credential_length": credential_length,
         "credential_type": _parse_credential_type(json.get("credType")),
-        "disabled": bool(json.get("disabled", False)),
+        "disabled": disabled,
         "schedule": _credential_schedule_from_json(json),
         "notify_on_use": notify_on_use,
         "device_id": device_id,
@@ -338,21 +371,29 @@ class Credential(Mutable):
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        if not self._auth:
+        if not self._auth or self._device is None:
             raise NotAuthenticatedError
         if not self.credential_id:
             raise ValueError(
                 "Adding new credentials over the cloud API is not supported; "
                 "credential_id must be set."
             )
-        assert self._device is not None
 
+        old_credential_id = self.credential_id
         resp = self._device.send_command(UPDATE_FOB, self.to_json())
         resp_json = resp.json()
-        if isinstance(resp_json, dict) and resp_json.get("fobId"):
-            self.credential_id = resp_json["fobId"]
+        if isinstance(resp_json, dict):
+            resp_fob_id = resp_json.get("fobId")
+            if isinstance(resp_fob_id, str) and resp_fob_id:
+                self.credential_id = resp_fob_id
 
         self.device_id = self._device.device_id
+        device_credentials = getattr(self._device, "credentials", None)
+        if isinstance(device_credentials, dict):
+            if old_credential_id != self.credential_id:
+                device_credentials.pop(old_credential_id, None)
+            device_credentials[self.credential_id] = self
+
         if self._notification is None:
             self._notification = Notification(
                 _auth=self._auth,
@@ -377,19 +418,22 @@ class Credential(Mutable):
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        if self._auth is None:
+        if self._auth is None or self._device is None:
             raise NotAuthenticatedError
         if not self.credential_id:
             raise ValueError("Cannot delete a credential without a credential_id.")
-        assert self._device is not None
 
-        self._device.send_command(DELETE_FOB, {"fobId": self.credential_id})
+        old_credential_id = self.credential_id
+        self._device.send_command(DELETE_FOB, {"fobId": old_credential_id})
         if self._notification is not None:
             try:
                 self._notification.delete()
             except UnknownError as ex:
                 if ex.status_code != HTTPStatus.NOT_FOUND:
                     raise
+        device_credentials = getattr(self._device, "credentials", None)
+        if isinstance(device_credentials, dict):
+            device_credentials.pop(old_credential_id, None)
         self._auth = None
         self._json = {}
         self._device = None

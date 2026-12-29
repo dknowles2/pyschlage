@@ -13,7 +13,7 @@ import aiohttp
 
 from .. import request
 from ..auth import Auth
-from ..credential import DEFAULT_CREDENTIAL_LIMIT
+from ..credential import DEFAULT_CREDENTIAL_LIMIT, extract_credential_id
 from ..exceptions import UnknownError
 from ..lock import (
     LockSchedule,
@@ -471,9 +471,7 @@ class Schlage:
                 cred_json,
                 device_id=lock.device_id,
                 device_type=lock.device_type,
-                notification=notifications.get(
-                    cred_json.get("fobId") or cred_json.get("accesscodeId") or ""
-                ),
+                notification=notifications.get(extract_credential_id(cred_json)),
             )
             for cred_json in resp
         ]
@@ -496,17 +494,23 @@ class Schlage:
                 "Adding new credentials over the cloud API is not supported; "
                 "credential_id must be set."
             )
-        await self._transport.send(
+        resp = await self._transport.send(
             request.send_command(
                 credential.device_id,
                 UPDATE_FOB,
                 credential.to_json(user_id=self._user_id),
             )
         )
+        credential_id = credential.credential_id
+        if isinstance(resp, dict):
+            resp_fob_id = resp.get("fobId")
+            if isinstance(resp_fob_id, str) and resp_fob_id:
+                credential_id = resp_fob_id
         return replace(
             credential,
+            credential_id=credential_id,
             _notification=await self._save_unlock_notification(
-                item_id=credential.credential_id,
+                item_id=credential_id,
                 device_id=credential.device_id,
                 device_type=credential.device_type,
                 name=credential.name,

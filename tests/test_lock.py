@@ -1843,7 +1843,7 @@ class TestScheduledLocking:
         other_notif["notificationId"] = f"<other-user>_{fob_id}"
         mock_auth.request.side_effect = [
             Mock(json=Mock(return_value=[fob_notif, other_notif])),
-            Mock(json=Mock(return_value=[credential_json])),
+            Mock(json=Mock(return_value=[credential_json, {"friendlyName": "No ID"}])),
         ]
         lock.refresh_credentials()
         assert lock.credentials is not None
@@ -1870,7 +1870,16 @@ class TestScheduledLocking:
         lock_json: dict[str, Any],
         credential_json: dict[str, Any],
     ) -> None:
-        lock = Lock.from_json(mock_auth, lock_json)
+        # Non-Selene lock skips fetching credentials even when include_credentials=True.
+        encode_lock = Lock.from_json(mock_auth, lock_json)
+        mock_auth.request.side_effect = [Mock(json=Mock(return_value=lock_json))]
+        encode_lock.refresh(include_credentials=True)
+        assert encode_lock.credentials is None
+        mock_auth.request.assert_called_once_with("get", "devices/__wifi_uuid__")
+
+        # Selene lock refreshes and preserves credentials.
+        selene_json = dict(lock_json, devicetypeId="gselentwifi")
+        lock = Lock.from_json(mock_auth, selene_json)
         mock_auth.request.side_effect = [
             Mock(json=Mock(return_value=[])),
             Mock(json=Mock(return_value=[credential_json])),
@@ -1880,13 +1889,13 @@ class TestScheduledLocking:
         saved_creds = lock.credentials
 
         # refresh(include_credentials=False) preserves existing credentials.
-        mock_auth.request.side_effect = [Mock(json=Mock(return_value=lock_json))]
+        mock_auth.request.side_effect = [Mock(json=Mock(return_value=selene_json))]
         lock.refresh()
         assert lock.credentials == saved_creds
 
         # refresh(include_credentials=True) fetches credentials again.
         mock_auth.request.side_effect = [
-            Mock(json=Mock(return_value=lock_json)),
+            Mock(json=Mock(return_value=selene_json)),
             Mock(json=Mock(return_value=[])),
             Mock(json=Mock(return_value=[credential_json])),
         ]
@@ -1951,3 +1960,47 @@ class TestScheduledLocking:
         assert found is not None
         assert found.name == "Front Fob"
         assert lock.credential_for_log(log) is found
+
+    def test_credential_save_and_delete_update_lock_cache(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        selene_json = dict(lock_json, devicetypeId="gselentwifi")
+        lock = Lock.from_json(mock_auth, selene_json)
+        old_id = credential_json["fobId"]
+        new_id = "new-fob-id"
+
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[credential_json])),
+        ]
+        lock.refresh_credentials()
+        assert lock.credentials is not None
+        cred = lock.credentials[old_id]
+
+        # save() with changed fobId re-keys lock.credentials.
+        notif_resp = dict(notification_json, notificationId=f"<user-id>_{new_id}")
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value={"fobId": new_id})),
+            Mock(json=Mock(return_value=notif_resp)),
+        ]
+        cred.save()
+        assert old_id not in lock.credentials
+        assert lock.credentials[new_id] is cred
+
+        # save() with unchanged fobId keeps the cache entry.
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value={"fobId": new_id})),
+            Mock(json=Mock(return_value=notif_resp)),
+        ]
+        cred.save()
+        assert lock.credentials[new_id] is cred
+
+        # delete() removes the credential from lock.credentials.
+        mock_auth.request.side_effect = [Mock(), Mock()]
+        cred.delete()
+        assert new_id not in lock.credentials
+        assert lock.credentials == {}

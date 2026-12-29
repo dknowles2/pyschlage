@@ -28,7 +28,9 @@ class Schlage:
         """Retrieves all locks associated with this account.
 
         :param include_access_codes: Whether to also refresh access codes.
-        :param include_credentials: Whether to also refresh key fob credentials.
+        :param include_credentials: Whether to also refresh key fob credentials
+            on locks that support them (:attr:`~pyschlage.lock.Lock.supports_credentials`).
+            Unsupported locks are skipped and keep ``credentials=None``.
         :rtype: list[pyschlage.lock.Lock]
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
@@ -39,7 +41,7 @@ class Schlage:
             lock = Lock.from_json(self._auth, lock_json)
             if include_access_codes:
                 lock.refresh_access_codes()
-            if include_credentials:
+            if include_credentials and lock.supports_credentials:
                 lock.refresh_credentials()
             locks.append(lock)
         return locks
