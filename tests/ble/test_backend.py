@@ -229,6 +229,14 @@ class TestMergeLockState:
         assert lock.is_jammed is None
         assert lock.lock_state is LockState.UNKNOWN
 
+    def test_none_lock_state_is_none(self, wifi_lock_snapshot: Lock) -> None:
+        lock = backend.merge_lock_state(
+            wifi_lock_snapshot, {uweave.REPORT_LOCK_STATE: None}
+        )
+        assert lock.is_locked is None
+        assert lock.is_jammed is None
+        assert lock.lock_state is None
+
     def test_takes_the_battery_level(self, wifi_lock_snapshot: Lock) -> None:
         lock = backend.merge_lock_state(
             wifi_lock_snapshot, {uweave.REPORT_BATTERY_LEVEL: 42}

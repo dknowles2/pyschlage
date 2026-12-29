@@ -686,7 +686,7 @@ def _parse_last_talked_time(raw: Any) -> datetime.datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=datetime.UTC)
-    return parsed
+    return parsed.astimezone(datetime.UTC)
 
 
 def _parse_act_alarm_buzzer(raw: Any) -> bool | None:

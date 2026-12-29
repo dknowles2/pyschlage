@@ -137,7 +137,7 @@ def merge_lock_state(lock: Lock, report: Any) -> Lock:
         is_locked, is_jammed = lock_state_booleans(raw_state)
         changes["is_locked"] = is_locked
         changes["is_jammed"] = is_jammed
-        changes["lock_state"] = LockState(raw_state)
+        changes["lock_state"] = None if raw_state is None else LockState(raw_state)
     if uweave.REPORT_BATTERY_LEVEL in report:
         changes["battery_level"] = report[uweave.REPORT_BATTERY_LEVEL]
     for key, name, enum in _REPORT_ENUMS:

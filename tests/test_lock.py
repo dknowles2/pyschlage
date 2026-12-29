@@ -3052,6 +3052,10 @@ class TestLockStateAndLastTalkedTime:
                 "2022-12-20T22:46:11",
                 datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
             ),
+            (
+                "2022-12-20T17:46:11-05:00",
+                datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
+            ),
             ([], None),
             ("", None),
             ("   ", None),
@@ -3070,6 +3074,9 @@ class TestLockStateAndLastTalkedTime:
         wifi_lock_json["attributes"]["lastTalkedTime"] = raw_time
         lock = Lock.from_json(mock_auth, wifi_lock_json)
         assert lock.last_talked_time == expected
+        if expected is not None:
+            assert lock.last_talked_time is not None
+            assert lock.last_talked_time.tzinfo is UTC
 
     def test_ble_lock_fixture_parses_last_talked_time(
         self, mock_auth: Mock, ble_lock_json: dict[str, Any]
