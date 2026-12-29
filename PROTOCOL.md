@@ -23,6 +23,7 @@ WKD = Arrive, Selene = Gainsborough/Schlage Selene.
   - [Device attributes](#device-attributes)
   - [Enumerations](#enumerations)
   - [Remote commands](#remote-commands)
+  - [Firmware manifests](#firmware-manifests)
   - [Access codes](#access-codes)
   - [Credentials (key fobs)](#credentials-key-fobs)
   - [Logs](#logs)
@@ -61,7 +62,8 @@ access token as `Authorization: Bearer ...` and a fixed `X-Api-Key`. The two
 `wss` endpoints also need `X-Web-Identity-Token: <Cognito ID token>`. See
 [Push updates](#push-updates).
 
-`pyschlage` uses only `thinCloud`. It does not use the other three.
+`pyschlage` uses `thinCloud`, `catStar` (for BLE session CAT minting), and
+`firmwareService` (for firmware manifests). It does not use `payloadService`.
 
 These are the paths in the Retrofit interfaces of the app. `{...}` are path
 parameters. All are sent URL-encoded.
@@ -143,10 +145,14 @@ Notes on paths that `pyschlage` does not use:
   a schedule, but `pyschlage` always sends an all-day `schedule1`. Second, a
   delete in the app sends only `{accesscodeId}`, but `pyschlage` sends the
   full record.
-- `?async=true` returns an `AsyncRemoteCommandResponse` with an `id`. The app
-  then polls the status of the command with
-  `POST devices/{id}/commands/{commandId}`. `pyschlage` sends only
-  synchronous commands.
+- `?async=true` returns an `AsyncRemoteCommandResponse` with an `id` (and no
+  `status` field). `POST devices/{id}/commands/{commandId}` (with no request
+  body) is declared in the 8.2.0 app (`LockCommandApi.commandStatusRx`) and
+  returns a `RemoteCommand` dict rather than a status enum, but has zero
+  callers in 8.2.0 — the app never polls it. See
+  [Remote commands](#remote-commands). `pyschlage` supports both synchronous
+  and asynchronous commands (`send_async_command`, `get_command_status`,
+  `update_firmware` / `update_lock_firmware`).
 - `GET wss` and `GET users/wss` return `{clientId, wssUri, topics[], message}`
   for the MQTT-over-WebSocket push channel. See
   [Push updates](#push-updates).
@@ -417,7 +423,7 @@ differently):
 | `gethistory` | |
 | `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0, and the `clearhistory` `data` shape is inferred/unverified (no factory method in 8.2.0). |
 | `updatelockdatetime` | `pyschlage` uses this for non-WiFi (bridged Sense) locks. Not supported on WiFi locks. |
-| `updatelockfirmware` | |
+| `updatelockfirmware` | `pyschlage` uses this via `?async=true`. |
 | `linklock` / `unlinklock` | Sense WiFi Bridge (`br400`) <-> Sense (`be479`) lock pairing (**not** dual-door). `pyschlage` uses both. |
 | `pinglock` / `pingbridge` | `pyschlage` uses both (`data: {}`). HTTP 2xx = reachable, HTTP 504 = disconnected. |
 | `fwupdatebridge` | |
@@ -431,7 +437,9 @@ differently):
 `physicalId`, `startEpoch`, `userId`, `UUID`.
 
 All commands that the app sends to a lock have `CAT` and `userId`, and most
-also have `deviceId`. `pinglock` and `pingbridge` send an empty `data`. The
+also have `deviceId`. `pinglock` and `pingbridge` send an empty `data`, and
+`updatelockfirmware` sends only `userId`, `firmwareVersionURL` and
+`delayUpdate` (no `CAT`, `SAT` or `deviceId`). The
 app gets the `CAT` from `attributes.CAT`. A device response also has the same
 value at the top level, and `pyschlage` reads that copy.
 
@@ -515,6 +523,115 @@ so `failureMessage.errorMessage` is not surfaced in `UnknownError`.
     all errors to set `reachable(false)`, `pyschlage` treats HTTP 504 as
     `False` and propagates other errors (such as 401/403 or 500) so auth and
     server failures are not silently masked.
+
+#### Asynchronous commands
+
+`POST devices/{id}/commands?async=true` accepts the same `RemoteCommand`
+body (`{"name": <command>, "data": {...}}`) and returns an
+`AsyncRemoteCommandResponse`:
+
+```json
+{
+  "id": "<commandId>",
+  "deviceId": "<deviceId>",
+  "name": "<command>",
+  "userId": "<userId>",
+  "request": { "name": "<command>", "data": {} },
+  "error": { "statusCode": 0, "message": "" }
+}
+```
+
+There is **no `status` field** on `AsyncRemoteCommandResponse`; the app's
+`hasResult()` checks whether `id` is non-empty.
+
+`POST devices/{id}/commands/{commandId}` (exact HTTP method `POST`, no
+request body) is declared in `LockCommandApi.commandStatusRx` and returns a
+`RemoteCommand` (`{commandId, deviceId, name, data}`) with no status enum
+(`pending` / `in_progress` / `completed` / `failed`). It has **zero callers**
+in 8.2.0 — the app never polls `commands/{commandId}`.
+
+#### WiFi firmware updates (`updatelockfirmware`)
+
+`updatelockfirmware` is sent via `POST devices/{id}/commands?async=true`
+(gated in the app on `isRemote()` and `supportedFeatures.wifiUpdateCommand >= 1`):
+
+```json
+{
+  "name": "updatelockfirmware",
+  "data": {
+    "userId": "<userId>",
+    "firmwareVersionURL": "<href>",
+    "delayUpdate": 0
+  }
+}
+```
+
+`delayUpdate` is `1` (delayed) or `0` (immediate). Unlike some other
+commands, `data` does **not** include `CAT`, `SAT`, or `deviceId`.
+
+**Completion tracking in 8.2.0** (`DenaliRemoteDeviceService.writeFirmware`):
+
+- When `delayUpdate == 1`: returns immediately once `sendAsyncCommand`
+  succeeds.
+- When `delayUpdate == 0`: subscribes to MQTT/WebSocket push updates
+  (`SenseDeviceReportedEvent` for `deviceId`) until
+  `attributes.mainFirmwareVersion == targetFirmware.version`, with a
+  per-model timeout:
+  - `be489wifi3` (Denali McKinley 2), Arrive (`be459*`), Selene
+    (`gsel*` / `ssel*`): **1200 s**
+  - Other McKinley WiFi (`be489wifi2`, `be499wifi2`, `fe789wifi2`): **480 s**
+  - Sense Pro (`be889*`): **1500 s**
+  - All other models (`be489wifi`, `be499wifi`, `fe789wifi`, etc.): **360 s**
+- On MQTT timeout or error, the app performs **one** `GET devices/{id}` to
+  check `mainFirmwareVersion == targetFirmware.version` and fails if it has
+  not updated. There is no HTTP polling loop.
+
+### Firmware manifests
+
+The firmware manifest service lives at a separate base URL:
+`https://api.allegionengage.com/api/`.
+
+- **Endpoint**: `GET firmware/{lock_type}?v=3&page=1&sni={0|1}` (`v=3` and
+  `page=1` are hardcoded in 8.2.0; an unused `GET firmware/{platformType}`
+  declaration also exists).
+- **Headers & authentication**: `Accept: application/json; version=3`. The
+  initial request carries no `Authorization` or `X-Api-Key` header.
+  `FirmwareRetrofitBuilder.getHttpClient()` registers
+  `AWSTokenAuthenticator.REFRESH_TOKEN_AUTHENTICATOR`: when the manifest
+  service challenges with HTTP 401, the app refreshes the Cognito session and
+  retries once with `Authorization: Bearer <token>` (and `ReAuth: true`, no
+  `X-Api-Key`), only logging out if the retry still returns 401. `pyschlage`
+  mirrors this challenge-response flow (initial unauthenticated request,
+  single retry on HTTP 401 with Cognito `Authorization: Bearer <token>` and
+  no `X-Api-Key`). Connect/read timeout in the app is 30 s.
+- **`sni` parameter**: `0` only for `be489wifi` with
+  `mainFirmwareVersion < 11.00.000000` or `be499wifi` with
+  `mainFirmwareVersion < 3.00.000000`; `1` for all other models and
+  versions.
+- **`{lock_type}` mapping** (`FirmwareApiService.endpointOf`):
+
+| Device family / `devicetypeId` | `{lock_type}` |
+| --- | --- |
+| Sense (`be479`) | `sense2` |
+| Wi-Fi Adapter (`br400`) | `sensegateway` |
+| Encode (`be489*`, gen 1 / 2 / 3) | `be489wifi` / `be489wifi2` / `be489wifi3` |
+| Encode Plus (`be499*`, gen 1 / 2) | `be499wifi` / `be499wifi2` |
+| Encode Lever (`fe789*`, gen 1 / 2) | `fe789wifi` / `fe789wifi2` |
+| Arrive (`be459*`) | `be459wifi` |
+| Sense Pro (`be889*`) | `be889wifi` |
+| Selene (`gselent*`, `gselsec*`, `sselent*`, `sselsec*`) | `gselentwifi`, `gselsecwifi`, `sselentwifi`, `sselsecwifi` |
+
+- **Response schema**: JSON array of `Firmware` objects:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `version` | str | Firmware version string. |
+| `name` | str | Display name. |
+| `description` | str | Release notes / description. |
+| `deviceType` | str | Device type string. |
+| `isPublic` | bool | Whether the release is public. |
+| `extendedVersion` | str | Mandatory if it contains `"M"`, optional otherwise (`"O"`). |
+| `links` | array | `[{rel, href}]`; `firmwareVersionURL` is the `href` where `rel` equals `"self"` case-insensitively. |
 
 ### Access codes
 

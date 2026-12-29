@@ -7,6 +7,7 @@ import base64
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import wraps
+from http import HTTPStatus
 import json
 import threading
 import time
@@ -256,16 +257,35 @@ class Auth:
     @_translate_http_errors
     @_translate_auth_errors
     def request(
-        self, method: str, path: str, base_url: str = BASE_URL, **kwargs
+        self,
+        method: str,
+        path: str,
+        base_url: str = BASE_URL,
+        *,
+        authenticated: bool = True,
+        **kwargs,
     ) -> requests.Response:
         """Sends a request to the Schlage WiFi cloud service.
 
         :meta private:
         """
-        kwargs["auth"] = self.auth
-        if "headers" not in kwargs:
-            kwargs["headers"] = {}
-        kwargs["headers"]["X-Api-Key"] = API_KEY
+        url = f"{base_url}/{path.lstrip('/')}"
         kwargs.setdefault("timeout", _DEFAULT_TIMEOUT)
+        if authenticated:
+            kwargs["auth"] = self.auth
+            headers = dict(kwargs.get("headers") or {})
+            headers["X-Api-Key"] = API_KEY
+            kwargs["headers"] = headers
+            # pylint: disable=missing-timeout
+            return requests.request(method, url, **kwargs)
+        if "headers" in kwargs:
+            kwargs["headers"] = dict(kwargs["headers"])
         # pylint: disable=missing-timeout
-        return requests.request(method, f"{base_url}/{path.lstrip('/')}", **kwargs)
+        resp = requests.request(method, url, **kwargs)
+        if resp.status_code == HTTPStatus.UNAUTHORIZED:
+            # Mirror AWSTokenAuthenticator.REFRESH_TOKEN_AUTHENTICATOR: retry
+            # once with Cognito Bearer token and no X-Api-Key.
+            kwargs["auth"] = self.auth
+            # pylint: disable=missing-timeout
+            resp = requests.request(method, url, **kwargs)
+        return resp

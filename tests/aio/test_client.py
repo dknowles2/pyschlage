@@ -1245,3 +1245,146 @@ class TestDualDoorAndBridge:
                 user_id=USER_ID,
             )
         ]
+
+
+class TestAsyncCommandsAndFirmware:
+    async def test_send_async_command(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(
+            {
+                "id": "cmd-1",
+                "deviceId": "__wifi_uuid__",
+                "name": "pinglock",
+                "userId": USER_ID,
+            },
+            {"id": "cmd-2"},
+        )
+        resp1 = await schlage.send_async_command(wifi_lock_snapshot, "pinglock")
+        resp2 = await schlage.send_async_command("__other_uuid__", "custom", {"a": 1})
+        assert resp1.command_id == "cmd-1"
+        assert resp1.device_id == "__wifi_uuid__"
+        assert resp2.command_id == "cmd-2"
+        assert transport.requests == [
+            request.send_async_command("__wifi_uuid__", "pinglock"),
+            request.send_async_command("__other_uuid__", "custom", {"a": 1}),
+        ]
+
+    async def test_get_command_status(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        expected = {"commandId": "cmd-1", "deviceId": "__wifi_uuid__", "name": "x"}
+        transport.returns(expected, expected, None)
+        assert (
+            await schlage.get_command_status(wifi_lock_snapshot, " cmd-1 ") == expected
+        )
+        assert await schlage.get_command_status("__other_uuid__", "cmd-1") == expected
+        assert await schlage.get_command_status("__other_uuid__", "cmd-2") == {}
+        assert transport.requests == [
+            request.get_command_status("__wifi_uuid__", "cmd-1"),
+            request.get_command_status("__other_uuid__", "cmd-1"),
+            request.get_command_status("__other_uuid__", "cmd-2"),
+        ]
+
+    @pytest.mark.parametrize("command_id", ["", "   ", None, 123])
+    async def test_get_command_status_invalid_id(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        command_id: Any,
+    ) -> None:
+        with pytest.raises(ValueError, match="command_id"):
+            await schlage.get_command_status("__wifi_uuid__", command_id)
+        assert transport.requests == []
+
+    async def test_get_available_firmware(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        old_lock = replace(
+            wifi_lock_snapshot, device_type="be489wifi", firmware_version="9.0.0"
+        )
+        new_lock = replace(
+            wifi_lock_snapshot,
+            device_type="be489wifi",
+            firmware_version="11.00.000000",
+        )
+        transport.returns(
+            [
+                {
+                    "version": "11.00.000000",
+                    "name": "v11",
+                    "description": "notes",
+                    "deviceType": "be489wifi",
+                    "isPublic": True,
+                    "extendedVersion": "O",
+                    "links": [{"rel": "self", "href": "https://example.test/v11"}],
+                }
+            ],
+            [],
+        )
+        firmwares = await schlage.get_available_firmware(old_lock)
+        assert len(firmwares) == 1
+        assert firmwares[0].version == "11.00.000000"
+        assert firmwares[0].url == "https://example.test/v11"
+        assert await schlage.get_available_firmware(new_lock) == []
+        assert transport.requests == [
+            request.get_available_firmware("be489wifi", sni=0),
+            request.get_available_firmware("be489wifi", sni=1),
+        ]
+
+    @pytest.mark.parametrize(
+        ("delay_update", "expected_delay"), [(False, 0), (True, 1)]
+    )
+    async def test_update_lock_firmware(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        delay_update: bool,
+        expected_delay: int,
+    ) -> None:
+        transport.returns({"id": "fw-1", "name": "updatelockfirmware"})
+        resp = await schlage.update_lock_firmware(
+            wifi_lock_snapshot,
+            "https://example.test/fw.bin",
+            delay_update=delay_update,
+        )
+        assert resp.command_id == "fw-1"
+        assert transport.request == request.Request(
+            "post",
+            "devices/__wifi_uuid__/commands",
+            params={"async": "true"},
+            json={
+                "data": {
+                    "userId": USER_ID,
+                    "firmwareVersionURL": "https://example.test/fw.bin",
+                    "delayUpdate": expected_delay,
+                },
+                "name": "updatelockfirmware",
+            },
+        )
+
+    async def test_update_lock_firmware_validation(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="firmware_url"):
+            await schlage.update_lock_firmware(wifi_lock_snapshot, "")
+        with pytest.raises(TypeError, match="delay_update"):
+            await schlage.update_lock_firmware(
+                wifi_lock_snapshot,
+                "https://example.test/fw.bin",
+                delay_update=1,  # type: ignore[arg-type]
+            )
+        assert transport.requests == []

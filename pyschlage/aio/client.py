@@ -14,7 +14,15 @@ import aiohttp
 from .. import request
 from ..auth import Auth
 from ..credential import DEFAULT_CREDENTIAL_LIMIT, extract_credential_id
+from ..device import AsyncCommandResponse
 from ..exceptions import UnknownError
+from ..firmware import (
+    Firmware,
+    firmware_endpoint_for,
+    firmware_sni_for,
+    parse_firmware_manifest,
+    validate_firmware_update_args,
+)
 from ..lock import (
     LockSchedule,
     access_code_limit,
@@ -753,6 +761,123 @@ class Schlage:
         await self._transport.send(
             request.send_command(_device_id(lock), DELETE_ALL_FOBS, {"fobId": ""})
         )
+
+    # -- Asynchronous commands and firmware --------------------------------
+
+    async def send_async_command(
+        self,
+        lock: Lock | str,
+        command: str,
+        data: dict[str, Any] | None = None,
+    ) -> AsyncCommandResponse:
+        """Sends an asynchronous command to a device.
+
+        Callers should check :attr:`AsyncCommandResponse.command_id` (and
+        :attr:`~AsyncCommandResponse.error_status_code`) to confirm that the
+        command was accepted.
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :param command: The remote command name.
+        :type command: str
+        :param data: Optional command payload dictionary.
+        :type data: dict[str, Any] | None
+        :rtype: pyschlage.device.AsyncCommandResponse
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        resp = await self._transport.send(
+            request.send_async_command(_device_id(lock), command, data)
+        )
+        return AsyncCommandResponse.from_json(resp)
+
+    async def get_command_status(
+        self, lock: Lock | str, command_id: str
+    ) -> dict[str, Any]:
+        """Queries a remote command by ID via ``POST devices/{id}/commands/{commandId}``.
+
+        Note: This endpoint is declared in the Schlage Home 8.2.0 app (with no
+        request body) but has zero callers in the app and returns a
+        ``RemoteCommand`` dict rather than a status enum. The mobile app tracks
+        asynchronous command completion via MQTT/WebSocket push updates and a
+        fallback ``GET devices/{id}`` refresh instead.
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :param command_id: The command identifier to query.
+        :type command_id: str
+        :rtype: dict[str, Any]
+        :raise ValueError: When ``command_id`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise ValueError("command_id must be a non-empty string")
+        resp = await self._transport.send(
+            request.get_command_status(_device_id(lock), command_id.strip())
+        )
+        return resp if isinstance(resp, dict) else {}
+
+    async def get_available_firmware(self, lock: Lock) -> list[Firmware]:
+        """Fetches available firmware releases for a lock from the manifest service.
+
+        :param lock: The lock to look up firmware for.
+        :type lock: pyschlage.aio.Lock
+        :rtype: list[pyschlage.firmware.Firmware]
+        :raise ValueError: When ``lock.device_type`` is not a recognized device type.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        lock_type = firmware_endpoint_for(lock.device_type)
+        sni = firmware_sni_for(lock.device_type, lock.firmware_version)
+        resp = await self._transport.send(
+            request.get_available_firmware(lock_type, sni=sni)
+        )
+        return parse_firmware_manifest(resp)
+
+    async def update_lock_firmware(
+        self,
+        lock: Lock | str,
+        firmware_url: str,
+        *,
+        delay_update: bool = False,
+    ) -> AsyncCommandResponse:
+        """Initiates a WiFi firmware update on a lock.
+
+        Sends an asynchronous ``updatelockfirmware`` command. Check
+        :attr:`Lock.supported_features <pyschlage.aio.Lock.supported_features>`
+        ``.wifi_update_command`` to verify that the lock advertises support for
+        WiFi firmware updates, and check
+        :attr:`AsyncCommandResponse.command_id` (and
+        :attr:`~AsyncCommandResponse.error_status_code`) on the returned
+        response to confirm acceptance.
+
+        :param lock: The lock, or its device id.
+        :type lock: pyschlage.aio.Lock or str
+        :param firmware_url: Download URL from :attr:`Firmware.url
+            <pyschlage.firmware.Firmware.url>`.
+        :type firmware_url: str
+        :param delay_update: If ``True``, sends ``delayUpdate: 1`` to defer the
+            update; if ``False`` (default), sends ``delayUpdate: 0`` to apply
+            immediately.
+        :type delay_update: bool
+        :rtype: pyschlage.device.AsyncCommandResponse
+        :raise TypeError: When ``firmware_url`` is not a string or
+            ``delay_update`` is not a ``bool``.
+        :raise ValueError: When ``firmware_url`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        validate_firmware_update_args(firmware_url, delay_update)
+        resp = await self._transport.send(
+            request.update_lock_firmware(
+                _device_id(lock),
+                user_id=self._user_id,
+                firmware_url=firmware_url,
+                delay_update=delay_update,
+            )
+        )
+        return AsyncCommandResponse.from_json(resp)
 
     # -- Internals ---------------------------------------------------------
 

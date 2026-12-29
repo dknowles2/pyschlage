@@ -167,6 +167,76 @@ class TestSend:
         service.raw_body = b""
         assert await transport.send(Request("delete", "devices/abc/logs")) is None
 
+    async def test_sends_custom_headers_with_auth(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        await transport.send(
+            Request("get", "devices", headers={"Accept": "application/json"})
+        )
+        headers = service.requests[0]["headers"]
+        assert headers["Authorization"] == "Bearer <token>"
+        assert headers["X-Api-Key"] == API_KEY
+        assert headers["Accept"] == "application/json"
+
+    async def test_unauthenticated_200_first_omits_auth_headers(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.body = [{"version": "11.00.000000"}]
+        got = await transport.send(
+            Request(
+                "get",
+                "firmware/be489wifi",
+                headers={"Accept": "application/json; version=3"},
+                authenticated=False,
+            )
+        )
+        assert got == [{"version": "11.00.000000"}]
+        assert len(service.requests) == 1
+        headers = service.requests[0]["headers"]
+        assert "Authorization" not in headers
+        assert "X-Api-Key" not in headers
+        assert headers["Accept"] == "application/json; version=3"
+        assert auth.rejected == []
+
+    async def test_unauthenticated_401_retries_once_with_bearer_only(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.statuses = [401]
+        service.body = [{"version": "11.00.000000"}]
+        got = await transport.send(
+            Request(
+                "get",
+                "firmware/be489wifi",
+                headers={"Accept": "application/json; version=3"},
+                authenticated=False,
+            )
+        )
+        assert got == [{"version": "11.00.000000"}]
+        assert len(service.requests) == 2
+        first_headers = service.requests[0]["headers"]
+        assert "Authorization" not in first_headers
+        assert "X-Api-Key" not in first_headers
+        retry_headers = service.requests[1]["headers"]
+        assert retry_headers["Authorization"] == "Bearer <token>"
+        assert "X-Api-Key" not in retry_headers
+        assert retry_headers["Accept"] == "application/json; version=3"
+        assert auth.rejected == []
+
+    async def test_unauthenticated_401_then_401_raises_not_authorized(
+        self, transport: AiohttpTransport, service: FakeService, auth: StubAuth
+    ) -> None:
+        service.status = 401
+        service.body = {"message": "denied"}
+        with pytest.raises(NotAuthorizedError, match="denied"):
+            await transport.send(
+                Request("get", "firmware/be489wifi", authenticated=False)
+            )
+        assert len(service.requests) == 2
+        assert "Authorization" not in service.requests[0]["headers"]
+        assert service.requests[1]["headers"]["Authorization"] == "Bearer <token>"
+        assert "X-Api-Key" not in service.requests[1]["headers"]
+        assert auth.rejected == []
+
 
 class TestTimeout:
     async def test_applies_its_own_timeout(
