@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
+import math
 from typing import Any, TypedDict, cast
 
 import requests
@@ -16,6 +17,7 @@ from .exceptions import NotAuthenticatedError, UnknownError
 
 ON_ACTIVITY_ALARM = "onactalarmstate"
 ON_ALARM = "onalarmstate"
+ON_BATTERY_LIFE_WARNING = "batterylifewarning"
 ON_BATTERY_LOW = "onbatterylowstate"
 ON_DEADLOCKED = "onstatedeadlocked"
 ON_DOOR_CLOSED_LOCK_UNLOCKED = "ondoorclosedlockunlocked"
@@ -44,8 +46,19 @@ class NotificationFields(TypedDict):
     notification_type: str
     active: bool
     filter_value: str | None
+    sub_type: str | None
+    elapsed_time_minutes: int | None
     created_at: datetime
     updated_at: datetime
+
+
+def _parse_elapsed_time_minutes(raw: Any) -> int | None:
+    """Parses ``elapsedTimeMinutes`` as an int, rejecting bools and non-integers."""
+    if type(raw) is int:
+        return raw
+    if type(raw) is float and math.isfinite(raw) and raw.is_integer():
+        return int(raw)
+    return None
 
 
 def notification_fields(json: payload.NotificationJson) -> NotificationFields:
@@ -57,6 +70,8 @@ def notification_fields(json: payload.NotificationJson) -> NotificationFields:
 
     :meta private:
     """
+    raw_sub_type = json.get("subType")
+    sub_type = raw_sub_type if isinstance(raw_sub_type, str) and raw_sub_type else None
     return {
         "notification_id": json["notificationId"],
         "user_id": json["userId"],
@@ -64,6 +79,10 @@ def notification_fields(json: payload.NotificationJson) -> NotificationFields:
         "notification_type": json["notificationDefinitionId"],
         "active": json["active"],
         "filter_value": json.get("filterValue", None),
+        "sub_type": sub_type,
+        "elapsed_time_minutes": _parse_elapsed_time_minutes(
+            json.get("elapsedTimeMinutes")
+        ),
         "created_at": fromisoformat(json["createdAt"]),
         "updated_at": fromisoformat(json["updatedAt"]),
     }
@@ -88,6 +107,8 @@ def notification_to_json(
     notification_type: str,
     active: bool,
     filter_value: str | None,
+    sub_type: str | None = None,
+    elapsed_time_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Returns the JSON representation of a notification.
 
@@ -104,6 +125,10 @@ def notification_to_json(
     }
     if filter_value is not None:
         json["filterValue"] = filter_value
+    if sub_type is not None:
+        json["subType"] = sub_type
+    if elapsed_time_minutes is not None:
+        json["elapsedTimeMinutes"] = elapsed_time_minutes
     return json
 
 
@@ -131,6 +156,14 @@ class Notification(Mutable):
 
     filter_value: str | None = None
     """Optional value that limits which events send the notification."""
+
+    sub_type: str | None = None
+    """Optional notification subtype, e.g. ``"moderate"``, ``"limited"``, or ``"early"``
+    for :data:`ON_BATTERY_LIFE_WARNING`.
+    """
+
+    elapsed_time_minutes: int | None = None
+    """Optional delay in minutes for door-position sensor (DPS) alerts."""
 
     created_at: datetime | None = None
     """The UTC time at which the notification was created."""
@@ -160,6 +193,8 @@ class Notification(Mutable):
             notification_type=self.notification_type,
             active=self.active,
             filter_value=self.filter_value,
+            sub_type=self.sub_type,
+            elapsed_time_minutes=self.elapsed_time_minutes,
         )
 
     def _post(self) -> requests.Response:

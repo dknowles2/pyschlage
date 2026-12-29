@@ -234,6 +234,23 @@ class TestNotification:
         del notification_json["filterValue"]
         assert "filterValue" not in Notification.from_json(notification_json).to_json()
 
+    def test_sub_type_and_elapsed_time_minutes(
+        self, notification_json: dict[str, Any]
+    ) -> None:
+        payload = {
+            **notification_json,
+            "notificationDefinitionId": "batterylifewarning",
+            "subType": "early",
+            "elapsedTimeMinutes": 15,
+        }
+        notification = Notification.from_json(payload)
+        assert notification.notification_type == "batterylifewarning"
+        assert notification.sub_type == "early"
+        assert notification.elapsed_time_minutes == 15
+        to_json = notification.to_json()
+        assert to_json["subType"] == "early"
+        assert to_json["elapsedTimeMinutes"] == 15
+
 
 class TestAccessCode:
     def test_from_json(self, access_code_json: dict[str, Any]) -> None:

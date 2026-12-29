@@ -983,13 +983,15 @@ shows 24 (`ALL_LOGS_CLEARED`), not 255. The app shows 255 as "Unknown".
 
 `GET notifications?deviceId={id}` returns
 `{notificationId, userId, deviceId, devicetypeId, notificationDefinitionId,
-active, filterValue, createdAt, updatedAt}`. The `notificationDefinitionId`
-values in 8.2.0 are:
+active, filterValue, subType, elapsedTimeMinutes, createdAt, updatedAt}`
+(`filterValue`, `subType`, and `elapsedTimeMinutes` are optional). The
+`notificationDefinitionId` values in 8.2.0 are:
 
 | Definition ID | `pyschlage.notification` constant |
 | --- | --- |
 | `onalarmstate` | `ON_ALARM` |
 | `onactalarmstate` | `ON_ACTIVITY_ALARM` |
+| `batterylifewarning` | `ON_BATTERY_LIFE_WARNING` |
 | `onbatterylowstate` | `ON_BATTERY_LOW` |
 | `onstatelocked` | `ON_LOCKED` |
 | `onstateunlocked` | `ON_UNLOCKED` |
@@ -998,6 +1000,18 @@ values in 8.2.0 are:
 | `ondoorclosedlockunlocked` | `ON_DOOR_CLOSED_LOCK_UNLOCKED` |
 | `ondooropenedlocklocked` | `ON_DOOR_OPENED_LOCK_LOCKED` |
 | `ondooropenedlockdeadlocked` | `ON_DOOR_OPENED_LOCK_DEADLOCKED` |
+
+- **Battery-life warnings (`batterylifewarning`)**: `NotificationPreference.SubType`
+  defines three values for `subType`: `"moderate"`, `"limited"`, and `"early"`.
+  In 8.2.0, the app creates these via `POST notifications?deviceId={id}` and
+  updates them via `PUT notifications/{notificationId}?deviceId={id}` with
+  `BatteryLifeNotificationRequest` (`{notificationDefinitionId, active, subType}`).
+- **Door-position sensor (DPS) elapsed-time alerts**: the three door-sensor
+  definitions (`ondoorclosedlockunlocked`, `ondooropenedlocklocked`,
+  `ondooropenedlockdeadlocked`) carry `elapsedTimeMinutes` (an integer delay
+  in minutes). The app creates them via `POST notifications?deviceId={id}` and
+  updates them via `PUT notifications/{notificationId}` with
+  `DPSNotificationRequest` (`{notificationDefinitionId, active, elapsedTimeMinutes}`).
 
 `pyschlage.notification.OFFLINE_24_HOURS` (`offline24hours`) is **not** in
 the 8.2.0 APK. It is possibly only on the server, only on iOS, or removed. We

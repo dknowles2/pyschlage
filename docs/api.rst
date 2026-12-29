@@ -96,6 +96,10 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.notification.Notification
+   :members:
+   :undoc-members:
+
 .. autoclass:: pyschlage.device.AsyncCommandResponse
    :members:
    :undoc-members:

@@ -284,3 +284,5 @@ class NotificationJson(TypedDict):
     createdAt: str
     updatedAt: str
     filterValue: NotRequired[str | None]
+    subType: NotRequired[str | None]
+    elapsedTimeMinutes: NotRequired[int | None]
