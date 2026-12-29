@@ -10,7 +10,7 @@ from pyschlage.aio.code import AccessCode, NewAccessCode
 from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.code import DaysOfWeek, RecurringSchedule, TemporarySchedule
-from pyschlage.lock import AUTO_LOCK_TIMES
+from pyschlage.lock import AUTO_LOCK_TIMES, LockSchedule
 from pyschlage.log import KEYPAD_DISABLED_INVALID_CODE, LockLog
 from pyschlage.notification import ON_UNLOCK_ACTION
 
@@ -124,6 +124,41 @@ class TestLock:
         assert not Lock.keypad_disabled([lock_log])
         disabled = replace(lock_log, event_code=KEYPAD_DISABLED_INVALID_CODE)
         assert Lock.keypad_disabled([disabled])
+
+    def test_schedules_and_supports_scheduled_locking(
+        self, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        wifi_lock_json["attributes"]["maxSchedule"] = "2"
+        wifi_lock_json["attributes"]["supportedFeatures"] = {"scheduledLocking": 1}
+        wifi_lock_json["attributes"]["scheduleParams"] = [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+        ]
+        lock = Lock.from_json(wifi_lock_json)
+        assert lock.max_schedules == 2
+        assert lock.schedules == [LockSchedule()]
+        assert lock.supports_scheduled_locking is True
+
+        encode_plus_old = replace(
+            lock, device_type="be499wifi", firmware_version="3.1.0"
+        )
+        assert encode_plus_old.supports_scheduled_locking is False
+        encode_plus_new = replace(
+            lock, device_type="be499wifi", firmware_version="4.0.0"
+        )
+        assert encode_plus_new.supports_scheduled_locking is True
 
 
 class TestNotification:

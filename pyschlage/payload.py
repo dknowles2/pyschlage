@@ -41,6 +41,19 @@ class LockStateMetadataJson(TypedDict):
     name: str | None
 
 
+class ScheduleParamJson(TypedDict, total=False):
+    """A scheduled-locking entry in ``attributes.scheduleParams``.
+
+    :meta private:
+    """
+
+    scheduleNum: int
+    startHour: int
+    startMinute: int
+    daysOfWeek: str
+    disabled: int
+
+
 class LockAttributesJson(TypedDict, total=False):
     """The ``attributes`` map of a lock.
 
@@ -71,6 +84,8 @@ class LockAttributesJson(TypedDict, total=False):
     alarmSelection: int
     alarmSensitivity: int
     opMode: int
+    maxSchedule: str | int | None
+    scheduleParams: list[ScheduleParamJson] | None
     supportedFeatures: dict[str, Any] | None
     diagnostics: dict[str, Any] | None
     SAT: str

@@ -191,7 +191,10 @@ gives them as a :class:`~pyschlage.lock.SupportedFeatures` instance.
     digits. Sense Pro always has it.
 ``scheduled_locking`` (``scheduledLocking``)
     Locking on a schedule. Encode Plus also needs firmware 4 or later.
-    ``pyschlage`` does not implement scheduled locking.
+    See :attr:`~pyschlage.lock.Lock.supports_scheduled_locking`,
+    :attr:`~pyschlage.lock.Lock.schedules`, and
+    :meth:`~pyschlage.lock.Lock.set_schedules` (or
+    :meth:`pyschlage.aio.Schlage.set_schedules`).
 ``activity_alarm`` (``activityAlarm``)
     The activity alarm. A lock connected over Bluetooth uses a different
     rule. It needs firmware 11 or later on a first-generation Encode, or 3 or
@@ -229,7 +232,6 @@ Not implemented
 The service supports some functions that ``pyschlage`` does not have:
 
 - **Credentials** (key fobs and NFC), at ``devices/{id}/storage/fob/``.
-- **Scheduled locking**, in the ``scheduleParams`` attribute.
 - **Linked locks**, the Selene function that pairs two locks on one door.
 - **Firmware updates**.
 - **Commissioning** a new lock, which needs Bluetooth.

@@ -14,6 +14,7 @@ from ..device import (
     OperatingMode,
 )
 from ..lock import (
+    LockSchedule,
     LockStateMetadata,
     SupportedFeatures,
     auto_lock_times_for,
@@ -22,6 +23,7 @@ from ..lock import (
     lock_diagnostics,
     lock_fields,
     preserve_lock_state_metadata,
+    supports_scheduled_locking,
 )
 from ..log import LockLog
 from ..user import User
@@ -162,6 +164,15 @@ class Lock:
     operating_mode: OperatingMode | None = None
     """The protocol that the lock uses."""
 
+    schedules: list[LockSchedule] = field(default_factory=list)
+    """Configured scheduled-locking entries for this lock.
+
+    Empty disabled placeholder slots (no days selected) are omitted.
+    """
+
+    max_schedules: int | None = None
+    """Maximum number of scheduled-locking slots reported by the lock, or None."""
+
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
 
@@ -237,6 +248,18 @@ class Lock:
         :rtype: tuple[int, ...]
         """
         return auto_lock_times_for(self.device_type)
+
+    @property
+    def supports_scheduled_locking(self) -> bool:
+        """Whether this lock supports scheduled locking.
+
+        Requires :attr:`supported_features` ``.scheduled_locking`` to be True,
+        and on Encode Plus (``be499*``) locks also requires firmware major
+        version 4 or later.
+        """
+        return supports_scheduled_locking(
+            self.device_type, self.firmware_version, self.supported_features
+        )
 
     def get_diagnostics(self) -> dict[Any, Any]:
         """Returns a redacted dict of the raw JSON for diagnostics purposes."""

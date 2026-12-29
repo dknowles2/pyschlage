@@ -15,7 +15,7 @@ from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.device import AlarmMode
 from pyschlage.exceptions import UnknownError
-from pyschlage.lock import LockStateMetadata
+from pyschlage.lock import LockSchedule, LockStateMetadata
 from pyschlage.log import KEYPAD_DISABLED_INVALID_CODE
 from pyschlage.notification import ON_BATTERY_LOW, ON_UNLOCK_ACTION
 from pyschlage.request import Request
@@ -432,6 +432,69 @@ class TestLockState:
         assert transport.request == request.put_lock_attributes(
             "__wifi_uuid__", {"autoLockTime": 300}
         )
+
+    async def test_set_schedules(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_json: dict[str, Any],
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        sched = LockSchedule(start_hour=21, start_minute=15)
+        wifi_lock_json["attributes"]["scheduleParams"] = [
+            {
+                "scheduleNum": 1,
+                "startHour": 21,
+                "startMinute": 15,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+        ]
+        transport.returns(wifi_lock_json)
+        updated = await schlage.set_schedules(wifi_lock_snapshot, [sched])
+        assert updated.schedules == [sched]
+        assert transport.request == request.put_lock_attributes(
+            "__wifi_uuid__",
+            {
+                "scheduleLock": {
+                    "maxSchedules": 2,
+                    "scheduleParams": [
+                        {
+                            "scheduleNum": 1,
+                            "startHour": 21,
+                            "startMinute": 15,
+                            "daysOfWeek": "7F",
+                            "disabled": 0,
+                        },
+                        {
+                            "scheduleNum": 2,
+                            "startHour": 22,
+                            "startMinute": 0,
+                            "daysOfWeek": "00",
+                            "disabled": 1,
+                        },
+                    ],
+                }
+            },
+        )
+
+    async def test_set_schedules_rejects_invalid_without_sending(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        sched = LockSchedule()
+        with pytest.raises(ValueError, match="Duplicate enabled"):
+            await schlage.set_schedules(wifi_lock_snapshot, [sched, LockSchedule()])
+        assert transport.requests == []
 
 
 class TestLogs:

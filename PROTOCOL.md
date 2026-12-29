@@ -28,6 +28,7 @@ WKD = Arrive, Selene = Gainsborough/Schlage Selene.
   - [Logs](#logs)
   - [Notifications](#notifications)
   - [Auto-lock times](#auto-lock-times)
+  - [Scheduled locking](#scheduled-locking)
   - [Push updates](#push-updates)
 - [Bluetooth LE](#bluetooth-le)
   - [GATT profile](#gatt-profile)
@@ -314,11 +315,11 @@ These are the `attributes` keys that the app reads, and the
 | `macAddress` | str | `mac_address` |
 | `mainFirmwareVersion` | str | `firmware_version` |
 | `manufacturerName` | str | `manufacturer_name` |
-| `maxSchedule` | str | — |
+| `maxSchedule` | str | `max_schedules` |
 | `maxUserCodes` | int | `max_user_codes` |
 | `modelName` | str | `model_name` |
 | `opMode` | `LockMode` enum | `operating_mode` |
-| `scheduleParams` | array | — |
+| `scheduleParams` | array | `schedules` |
 | `serialNumber` | str | `serial_number` |
 | `supportedFeatures` | object | `supported_features` |
 | `timezone` | double (offset, unit not known) | — |
@@ -695,6 +696,100 @@ arrays hold the seconds.
 `set_auto_lock_time()` checks the value against the list for the
 `device_type` prefix of the lock. For unknown device types, it uses
 `AUTO_LOCK_TIMES`.
+
+### Scheduled locking
+
+Scheduled locking automatically locks the door at a local wall-clock time on
+selected days of the week. It is **lock-only** (there is no lock/unlock action
+field).
+
+#### Read schema (`attributes.scheduleParams` and `attributes.maxSchedule`)
+
+`GET devices/{id}` returns `scheduleParams` and `maxSchedule` directly under
+`attributes`:
+
+- `attributes.maxSchedule` is a **string** (`SenseDeviceAttributes.maxSchedule`,
+  e.g. `"2"`). The Android app defines `getMaxSchedule()` but never calls it;
+  `pyschlage` parses it into `Lock.max_schedules` (`int | None`).
+- `attributes.scheduleParams` is a list of `ScheduleParam` objects
+  (`model/schedulelock/ScheduleParam`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `scheduleNum` | int (byte) | 1-based slot index (`1` or `2`). |
+| `startHour` | int (byte) | `0..23` (24-hour local clock; UI default `22`). |
+| `startMinute` | int (byte) | `0..59` (UI default `0`). |
+| `daysOfWeek` | str | 7-bit bitmask as a **2-char uppercase zero-padded hex string** (`"00"`..`"7F"`), serialized by `ByteStringElement`. Bit 6 (`0x40`) = Sun through bit 0 (`0x01`) = Sat. `ByteStringElement.deserialize()` uses `length / 2`, so 1-char hex strings fail in the Android app; always emit 2-char hex (`f"{n:02X}"`). |
+| `disabled` | int | `0` = enabled, `1` = disabled (constructor default `-1`; app checks `disabled != 0`). |
+
+Unlike `AccessCode` `schedule1`/`schedule2` (which have `endHour`/`endMinute`
+for a time window and no `scheduleNum`/`disabled`), `ScheduleParam` is a
+point-in-time trigger with `scheduleNum` and `disabled`, sharing only the
+`daysOfWeek` bitmask format, `startHour`, and `startMinute`.
+
+#### Capability gating
+
+`DeviceSupportedFeatureUtilityKt.supportsScheduleLockingAndEnabled()` gates
+scheduled locking on:
+
+1. `attributes.supportedFeatures.scheduledLocking >= 1`, **and**
+2. Either the lock is **not** in the Jackalope (Encode Plus) family
+   (`be499`, `be499ble`, `be499wifi`, `be499wb2`, `be499ble2`, `be499wifi2`),
+   **or** its firmware major version (integer before the first `.` of
+   `attributes.mainFirmwareVersion`, `0` on parse error) is `>= 4`.
+
+`FeatureToggles` defines `scheduled_locking`, but `getScheduledLocking()` has
+no callers in 8.2.0.
+
+#### Write path and read/write asymmetry
+
+Writes use `PUT devices/{id}` (`DeviceApi.saveScheduleLockingSettings`), **not**
+`POST devices/{id}/commands`. Note the nesting asymmetry between reads and
+writes: reads expose `attributes.scheduleParams` and `attributes.maxSchedule`
+(string) directly under `attributes`, whereas writes wrap them under
+`attributes.scheduleLock` with plural `maxSchedules` (int):
+
+```json
+{
+  "attributes": {
+    "scheduleLock": {
+      "maxSchedules": 2,
+      "scheduleParams": [
+        {"scheduleNum": 1, "startHour": 22, "startMinute": 0, "daysOfWeek": "7F", "disabled": 0},
+        {"scheduleNum": 2, "startHour": 22, "startMinute": 0, "daysOfWeek": "00", "disabled": 1}
+      ]
+    }
+  }
+}
+```
+
+`ScheduledLockingViewModel.saveScheduledLocking()` hardcodes `maxSchedules: 2`
+and always sends both slots (`scheduleNum` 1 and 2):
+
+- **Enable 1 schedule**: slot 1 has `disabled: 0` with days/time; slot 2 has
+  `disabled: 1`, `daysOfWeek: "00"`, `startHour: 22`, `startMinute: 0`.
+- **Enable 2 schedules**: both slots have `disabled: 0`.
+- **Delete 2nd schedule**: slot 2 remains in the array with `disabled: 1`,
+  `daysOfWeek: "00"`, `startHour: 22`, `startMinute: 0`.
+- **Disable all**: both slots have `disabled: 1` and `daysOfWeek: "00"`.
+
+After the `PUT`, the Android app does not immediately trust the response body;
+it polls `GET devices/{id}` after 5 s, up to 3 times every 5 s, until
+`attributes.scheduleParams` matches the sent values.
+
+#### Validation and edge cases
+
+- **Slot 1 is primary**: on read (`onViewCreated`), if `scheduleParams` is
+  empty or `scheduleParams[0].disabled != 0`, the app treats scheduled locking
+  as completely disabled. `pyschlage` therefore places enabled schedules before
+  disabled schedules when serializing `scheduleParams`.
+- **Time and days**: `startHour` is `0..23`, `startMinute` is `0..59`, and an
+  enabled schedule must select at least one day (`daysOfWeek != "00"`).
+- **Duplicates**: `isSameScheduleTimeSelected()` rejects saving when two
+  enabled schedules have the same `startHour`, `startMinute`, and `daysOfWeek`.
+- **Timezone**: `ScheduleParam` carries no timezone field; `startHour` and
+  `startMinute` are plain local wall-clock times evaluated on the lock against
+  its configured `attributes.timezone`.
 
 ### Push updates
 

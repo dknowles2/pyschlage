@@ -2,6 +2,6 @@
 
 from .api import Schlage
 from .auth import Auth
-from .lock import Lock
+from .lock import Lock, LockSchedule
 
-__all__ = ("Auth", "Lock", "Schlage")
+__all__ = ("Auth", "Lock", "LockSchedule", "Schlage")

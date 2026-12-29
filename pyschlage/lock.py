@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import astuple, dataclass, field
 from enum import IntEnum
 import re
 from typing import Any, TypedDict, TypeVar, cast
 
 from . import payload, request
 from .auth import Auth
-from .code import AccessCode
+from .code import AccessCode, DaysOfWeek
 from .common import redact, send
 from .device import (
     WIFI_DEVICE_TYPES,
@@ -52,6 +52,14 @@ AUTO_LOCK_TIMES = tuple(
 )
 
 _DEFAULT_ACCESS_CODE_LIMIT = 30
+_DEFAULT_MAX_SCHEDULES = 2
+_DEFAULT_SCHEDULE_HOUR = 22
+_DEFAULT_SCHEDULE_MINUTE = 0
+_MIN_SCHEDULE_HOUR = 0
+_MAX_SCHEDULE_HOUR = 23
+_MIN_SCHEDULE_MINUTE = 0
+_MAX_SCHEDULE_MINUTE = 59
+_ENCODE_PLUS_SCHEDULE_MIN_FIRMWARE_MAJOR = 4
 _ACCESS_CODE_LIMIT_BY_DEVICE_TYPE: dict[DeviceType, int] = {
     DeviceType.ENCODE: 100,
     DeviceType.ENCODE_PLUS: 100,
@@ -132,6 +140,95 @@ class SupportedFeatures:
         )
 
 
+@dataclass
+class LockSchedule:
+    """A recurring scheduled-locking entry for a lock.
+
+    Scheduled locking automatically locks the door at a local wall-clock time
+    on selected days of the week. It is lock-only (there is no unlock action)
+    and uses the lock's configured local time, with no timezone conversion.
+    """
+
+    days_of_week: DaysOfWeek = field(default_factory=DaysOfWeek)
+    """Days of the week on which the lock should automatically lock."""
+
+    start_hour: int = _DEFAULT_SCHEDULE_HOUR
+    """Hour of the day (0-23, 24-hour local clock) to lock."""
+
+    start_minute: int = _DEFAULT_SCHEDULE_MINUTE
+    """Minute of the hour (0-59) to lock."""
+
+    enabled: bool = True
+    """Whether this schedule is enabled."""
+
+    def _validate(self) -> None:
+        if not isinstance(self.days_of_week, DaysOfWeek):
+            raise TypeError(
+                "days_of_week must be a DaysOfWeek instance, "
+                f"got {type(self.days_of_week).__name__}"
+            )
+        if (
+            type(self.start_hour) is not int
+            or not _MIN_SCHEDULE_HOUR <= self.start_hour <= _MAX_SCHEDULE_HOUR
+        ):
+            raise ValueError(
+                f"start_hour must be an integer between {_MIN_SCHEDULE_HOUR} and "
+                f"{_MAX_SCHEDULE_HOUR}, got {self.start_hour!r}"
+            )
+        if (
+            type(self.start_minute) is not int
+            or not _MIN_SCHEDULE_MINUTE <= self.start_minute <= _MAX_SCHEDULE_MINUTE
+        ):
+            raise ValueError(
+                f"start_minute must be an integer between {_MIN_SCHEDULE_MINUTE} and "
+                f"{_MAX_SCHEDULE_MINUTE}, got {self.start_minute!r}"
+            )
+        if not isinstance(self.enabled, bool):
+            raise TypeError(
+                f"enabled must be a bool, got {type(self.enabled).__name__}"
+            )
+        if self.enabled and not any(astuple(self.days_of_week)):
+            raise ValueError(
+                "An enabled LockSchedule must have at least one day of the week set."
+            )
+
+    def __post_init__(self) -> None:
+        self._validate()
+
+    @classmethod
+    def from_json(cls, json: Mapping[str, Any]) -> LockSchedule:
+        """Creates a LockSchedule from a JSON dict.
+
+        :meta private:
+        """
+        days = DaysOfWeek.from_str(json.get("daysOfWeek") or "00")
+        enabled = json.get("disabled") == 0 and any(astuple(days))
+        return cls(
+            days_of_week=days,
+            start_hour=json.get("startHour", _DEFAULT_SCHEDULE_HOUR),
+            start_minute=json.get("startMinute", _DEFAULT_SCHEDULE_MINUTE),
+            enabled=enabled,
+        )
+
+    def to_json(self, schedule_num: int) -> dict[str, Any]:
+        """Returns a JSON dict of this LockSchedule for a 1-based slot index.
+
+        :meta private:
+        """
+        self._validate()
+        if type(schedule_num) is not int or schedule_num < 1:
+            raise ValueError(
+                f"schedule_num must be a positive integer, got {schedule_num!r}"
+            )
+        return {
+            "scheduleNum": schedule_num,
+            "startHour": self.start_hour,
+            "startMinute": self.start_minute,
+            "daysOfWeek": self.days_of_week.to_str().zfill(2),
+            "disabled": 0 if self.enabled else 1,
+        }
+
+
 # Keys of the raw JSON of a lock that are safe to show in diagnostics. All
 # other keys are redacted.
 _DIAGNOSTICS_ALLOWED = [
@@ -173,6 +270,7 @@ _DIAGNOSTICS_ALLOWED = [
     "attributes.periodicDeepQueryTimeSetting",
     "attributes.profileVersion",
     "attributes.psPollEnabled",
+    "attributes.scheduleParams",
     "attributes.supportedFeatures.activityAlarm",
     "attributes.supportedFeatures.scheduledLocking",
     "attributes.supportedFeatures.vlac",
@@ -255,6 +353,8 @@ class LockFields(TypedDict):
     alarm_mode: AlarmMode | None
     alarm_sensitivity: int | None
     operating_mode: OperatingMode | None
+    schedules: list[LockSchedule]
+    max_schedules: int | None
     supported_features: SupportedFeatures
     users: dict[str, User]
     _cat: str
@@ -267,6 +367,120 @@ _E = TypeVar("_E", bound=IntEnum)
 def _enum_or_none(enum: type[_E], value: int | None) -> _E | None:
     """Returns the enum member for a reported value, or None if there is none."""
     return None if value is None else enum(value)
+
+
+def _parse_max_schedules(value: Any) -> int | None:
+    """Parses ``attributes.maxSchedule`` (wire string) into a positive int or None."""
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isascii() and stripped.isdigit():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
+
+
+def _parse_schedules(raw: Any) -> list[LockSchedule]:
+    """Parses ``attributes.scheduleParams`` into a list of LockSchedule objects.
+
+    Entries are sorted by ``scheduleNum`` when present. Disabled placeholder
+    slots with no days selected (``disabled != 0`` and ``daysOfWeek == "00"``)
+    are omitted so that an unconfigured lock exposes an empty list.
+    """
+    if not isinstance(raw, list):
+        return []
+    entries = [entry for entry in raw if isinstance(entry, dict)]
+    entries.sort(
+        key=lambda e: (
+            e["scheduleNum"] if type(e.get("scheduleNum")) is int else float("inf")
+        )
+    )
+    schedules: list[LockSchedule] = []
+    for entry in entries:
+        sched = LockSchedule.from_json(entry)
+        if sched.enabled or any(astuple(sched.days_of_week)):
+            schedules.append(sched)
+    return schedules
+
+
+def _firmware_major_version(firmware_version: str | None) -> int:
+    """Returns the major version integer before the first dot, or 0 on parse error."""
+    if not firmware_version:
+        return 0
+    major = firmware_version.split(".", 1)[0]
+    if major.isascii() and major.isdigit():
+        return int(major)
+    return 0
+
+
+def supports_scheduled_locking(
+    device_type: str,
+    firmware_version: str | None,
+    supported_features: SupportedFeatures,
+) -> bool:
+    """Returns whether a lock supports scheduled locking.
+
+    :meta private:
+    """
+    if not supported_features.scheduled_locking:
+        return False
+    if device_type.startswith(DeviceType.ENCODE_PLUS):
+        return (
+            _firmware_major_version(firmware_version)
+            >= _ENCODE_PLUS_SCHEDULE_MIN_FIRMWARE_MAJOR
+        )
+    return True
+
+
+def schedule_lock_to_json(
+    schedules: Sequence[LockSchedule], *, max_schedules: int | None = None
+) -> dict[str, Any]:
+    """Validates and serializes scheduled-locking slots for ``PUT devices/{id}``.
+
+    :meta private:
+    """
+    limit = (
+        max_schedules
+        if max_schedules is not None and max_schedules > 0
+        else _DEFAULT_MAX_SCHEDULES
+    )
+    if len(schedules) > limit:
+        raise ValueError(
+            f"At most {limit} schedules are supported, got {len(schedules)}."
+        )
+    seen_enabled: set[tuple[int, int, tuple[bool, ...]]] = set()
+    enabled_schedules: list[LockSchedule] = []
+    disabled_schedules: list[LockSchedule] = []
+    for sched in schedules:
+        if not isinstance(sched, LockSchedule):
+            raise TypeError(f"Expected LockSchedule, got {type(sched).__name__}")
+        sched._validate()
+        if sched.enabled:
+            key = (sched.start_hour, sched.start_minute, astuple(sched.days_of_week))
+            if key in seen_enabled:
+                raise ValueError("Duplicate enabled lock schedules are not allowed.")
+            seen_enabled.add(key)
+            enabled_schedules.append(sched)
+        else:
+            disabled_schedules.append(sched)
+
+    # Slot 1 acts as primary in the Schlage app (if slot 1 is disabled, the app
+    # treats scheduled locking as turned off), so place enabled schedules first.
+    ordered = enabled_schedules + disabled_schedules
+    placeholder = LockSchedule(
+        days_of_week=DaysOfWeek(*(False,) * 7),
+        start_hour=_DEFAULT_SCHEDULE_HOUR,
+        start_minute=_DEFAULT_SCHEDULE_MINUTE,
+        enabled=False,
+    )
+    padded = ordered + [placeholder] * (limit - len(ordered))
+    return {
+        "maxSchedules": limit,
+        "scheduleParams": [
+            sched.to_json(schedule_num=i) for i, sched in enumerate(padded, start=1)
+        ],
+    }
 
 
 def lock_fields(json: payload.LockJson) -> LockFields:
@@ -334,6 +548,8 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "alarm_mode": _enum_or_none(AlarmMode, attributes.get("alarmSelection")),
         "alarm_sensitivity": attributes.get("alarmSensitivity"),
         "operating_mode": _enum_or_none(OperatingMode, attributes.get("opMode")),
+        "schedules": _parse_schedules(attributes.get("scheduleParams")),
+        "max_schedules": _parse_max_schedules(attributes.get("maxSchedule")),
         "supported_features": supported_features,
         "_cat": json.get("CAT", ""),
         # The app reads the BLE session tokens from the attributes map. The
@@ -604,6 +820,15 @@ class Lock(Device):
     operating_mode: OperatingMode | None = None
     """The protocol that the lock uses."""
 
+    schedules: list[LockSchedule] = field(default_factory=list)
+    """Configured scheduled-locking entries for this lock.
+
+    Empty disabled placeholder slots (no days selected) are omitted.
+    """
+
+    max_schedules: int | None = None
+    """Maximum number of scheduled-locking slots reported by the lock, or None."""
+
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
 
@@ -858,3 +1083,41 @@ class Lock(Device):
         if auto_lock_time not in valid_times:
             raise ValueError(f"auto_lock_time must be one of: {valid_times}")
         self._put_attributes({"autoLockTime": auto_lock_time})
+
+    @property
+    def supports_scheduled_locking(self) -> bool:
+        """Whether this lock supports scheduled locking.
+
+        Requires :attr:`supported_features` ``.scheduled_locking`` to be True,
+        and on Encode Plus (``be499*``) locks also requires firmware major
+        version 4 or later.
+        """
+        return supports_scheduled_locking(
+            self.device_type, self.firmware_version, self.supported_features
+        )
+
+    def set_schedules(self, schedules: Sequence[LockSchedule]) -> None:
+        """Sets the scheduled-locking configuration for this lock.
+
+        Replaces all scheduled-locking slots on the lock. Passing an empty
+        sequence disables scheduled locking by sending disabled placeholder
+        slots. Enabled schedules are placed before disabled schedules so that
+        slot 1 is enabled whenever any schedule is enabled.
+
+        :param schedules: The schedules to configure, up to
+            :attr:`max_schedules` (defaults to 2 when unknown).
+        :type schedules: Sequence[pyschlage.lock.LockSchedule]
+        :raise TypeError: When an item is not a :class:`LockSchedule` or has
+            invalid field types.
+        :raise ValueError: When too many schedules are given, a schedule has
+            invalid fields, or two enabled schedules have the same time and
+            days.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the lock is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        schedule_lock = schedule_lock_to_json(
+            schedules, max_schedules=self.max_schedules
+        )
+        self._put_attributes({"scheduleLock": schedule_lock})
