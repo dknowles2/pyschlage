@@ -77,6 +77,20 @@ def validate_bridge_firmware_url(firmware_url: str) -> str:
     return firmware_url.strip()
 
 
+def is_complete_bridge_json(body: Any) -> bool:
+    """Returns whether ``body`` has the required keys for a full bridge document.
+
+    :meta private:
+    """
+    return (
+        isinstance(body, dict)
+        and isinstance(body.get("deviceId"), str)
+        and bool(body["deviceId"].strip())
+        and isinstance(body.get("name"), str)
+        and isinstance(body.get("attributes"), dict)
+    )
+
+
 def bridge_owner_user_id(
     users: Mapping[str, User] | None, fallback_user_id: str
 ) -> str:
@@ -198,6 +212,9 @@ def bridge_fields(json: payload.BridgeJson) -> BridgeFields:
 class Bridge(Device):
     """A Schlage Sense WiFi Bridge (``br400``)."""
 
+    device_type: str = DeviceType.BRIDGE.value
+    """The device type of the bridge (typically ``"br400"``)."""
+
     name: str = ""
     """User-specified name of the bridge."""
 
@@ -249,9 +266,11 @@ class Bridge(Device):
         )
 
     def _update_with_json(self, json: dict[str, Any]) -> None:
-        self._json = json
-        for key, value in bridge_fields(cast(payload.BridgeJson, json)).items():
-            setattr(self, key, value)
+        fields = bridge_fields(cast(payload.BridgeJson, json))
+        with self._mu:
+            self._json = json
+            for key, value in fields.items():
+                setattr(self, key, value)
 
     def refresh(self) -> None:
         """Refreshes this bridge's state from the cloud service.
@@ -311,14 +330,11 @@ class Bridge(Device):
         normalized_name = validate_bridge_name(name)
         resp = send(self._auth, request.put_bridge_name(device_id, normalized_name))
         body = response_json_or_none(resp)
-        if (
-            isinstance(body, dict)
-            and isinstance(body.get("deviceId"), str)
-            and body["deviceId"].strip()
-        ):
+        if is_complete_bridge_json(body):
             self._update_with_json(body)
         else:
-            self.name = normalized_name
+            with self._mu:
+                self.name = normalized_name
 
     def get_available_firmware(self) -> list[Firmware]:
         """Fetches available firmware releases for this bridge from the manifest service.

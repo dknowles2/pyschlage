@@ -15,6 +15,7 @@ from .. import request
 from ..auth import Auth
 from ..bridge import (
     bridge_owner_user_id,
+    is_complete_bridge_json,
     validate_bridge_firmware_url,
     validate_bridge_id,
     validate_bridge_name,
@@ -260,11 +261,7 @@ class Schlage:
         resp = await self._transport.send(
             request.put_bridge_name(target_id, normalized_name)
         )
-        if (
-            isinstance(resp, dict)
-            and isinstance(resp.get("deviceId"), str)
-            and resp["deviceId"].strip()
-        ):
+        if is_complete_bridge_json(resp):
             return Bridge.from_json(resp)
         if isinstance(bridge, Bridge):
             return replace(bridge, name=normalized_name)

@@ -174,6 +174,25 @@ def test_set_name_empty_response(mock_auth: mock.Mock, bridge: Bridge) -> None:
     bridge.set_name("Garage Bridge")
 
     assert bridge.name == "Garage Bridge"
+    assert bridge.firmware_version == "01.02.03"
+
+
+def test_set_name_sparse_response_preserves_metadata(
+    mock_auth: mock.Mock, bridge: Bridge
+) -> None:
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(
+            return_value={"deviceId": "__bridge_uuid__", "name": "Garage Bridge"}
+        )
+    )
+
+    bridge.set_name("Garage Bridge")
+
+    assert bridge.name == "Garage Bridge"
+    assert bridge.firmware_version == "01.02.03"
+    assert bridge.serial_number == "BR400-SN-1"
+    assert "user-uuid" in bridge.users
+    assert len(bridge.related_devices) == 1
 
 
 def test_set_name_errors(mock_auth: mock.Mock, bridge: Bridge) -> None:

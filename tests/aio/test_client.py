@@ -1755,10 +1755,13 @@ class TestBridges:
         bridge_json: dict[str, Any],
     ) -> None:
         snap = Bridge.from_json(bridge_json)
-        transport.returns({})
+        transport.returns({"deviceId": "__bridge_uuid__", "name": "Garage Bridge"})
         result = await schlage.set_bridge_name(snap, "Garage Bridge")
         assert result.name == "Garage Bridge"
         assert result.device_id == "__bridge_uuid__"
+        assert result.firmware_version == "01.02.03"
+        assert result.serial_number == "BR400-SN-1"
+        assert "user-uuid" in result.users
         assert transport.requests == [
             request.put_bridge_name("__bridge_uuid__", "Garage Bridge")
         ]
