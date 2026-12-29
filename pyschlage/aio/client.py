@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from http import HTTPStatus
@@ -15,7 +15,9 @@ from .. import request
 from ..auth import Auth
 from ..exceptions import UnknownError
 from ..lock import (
+    LockSchedule,
     access_code_limit,
+    schedule_lock_to_json,
 )
 from ..log import LockLog
 from ..notification import ON_UNLOCK_ACTION, id_for_access_code
@@ -272,6 +274,43 @@ class Schlage:
         return await self._backend.set_setting(
             lock, Setting.AUTO_LOCK_TIME, auto_lock_time
         )
+
+    async def set_schedules(
+        self, lock: Lock, schedules: Sequence[LockSchedule]
+    ) -> Lock:
+        """Sets the scheduled-locking configuration for a lock.
+
+        Replaces all scheduled-locking slots on the lock, always sending 2
+        slots with ``maxSchedules: 2`` as the Schlage mobile app does. Passing
+        an empty sequence disables scheduled locking by sending disabled
+        placeholder slots. Enabled schedules are placed before disabled
+        schedules so that slot 1 is enabled whenever any schedule is enabled.
+        Note that the Schlage mobile app always clears disabled slots to no
+        days (``"00"``); sending a disabled schedule with days set is
+        unverified against lock firmware.
+
+        :param lock: The lock to modify.
+        :type lock: pyschlage.aio.Lock
+        :param schedules: The schedules to configure, at most 2 (or
+            :attr:`pyschlage.aio.Lock.max_schedules` if smaller).
+        :type schedules: Sequence[pyschlage.lock.LockSchedule]
+        :rtype: pyschlage.aio.Lock
+        :raise TypeError: When ``schedules`` is a string/bytes or an item is
+            not a :class:`~pyschlage.lock.LockSchedule` or has invalid field
+            types.
+        :raise ValueError: When too many schedules are given, a schedule has
+            invalid fields, or two enabled schedules have the same time and
+            days.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        schedule_lock = schedule_lock_to_json(
+            schedules, max_schedules=lock.max_schedules
+        )
+        resp = await self._transport.send(
+            request.put_lock_attributes(lock.device_id, {"scheduleLock": schedule_lock})
+        )
+        return lock.refreshed(resp)
 
     # -- Logs --------------------------------------------------------------
 

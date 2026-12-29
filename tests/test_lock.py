@@ -8,10 +8,10 @@ from unittest.mock import Mock, call, patch
 
 import pytest
 
-from pyschlage.code import AccessCode
+from pyschlage.code import AccessCode, DaysOfWeek
 from pyschlage.device import AlarmMode, BatteryState, DoorState, OperatingMode
 from pyschlage.exceptions import NotAuthenticatedError, UnknownError
-from pyschlage.lock import AUTO_LOCK_TIMES, Lock, SupportedFeatures
+from pyschlage.lock import AUTO_LOCK_TIMES, Lock, LockSchedule, SupportedFeatures
 from pyschlage.log import LockLog
 from pyschlage.notification import Notification
 from pyschlage.user import User
@@ -1198,3 +1198,592 @@ class TestChangedBy:
     def test_no_metadata(self, wifi_lock: Lock) -> None:
         wifi_lock.lock_state_metadata = None
         assert wifi_lock.last_changed_by() is None
+
+
+class TestLockSchedule:
+    def test_defaults_and_to_json(self) -> None:
+        sched = LockSchedule()
+        assert sched.days_of_week == DaysOfWeek()
+        assert sched.start_hour == 22
+        assert sched.start_minute == 0
+        assert sched.enabled is True
+        assert sched.to_json(1) == {
+            "scheduleNum": 1,
+            "startHour": 22,
+            "startMinute": 0,
+            "daysOfWeek": "7F",
+            "disabled": 0,
+        }
+
+    def test_to_json_zero_pads_single_digit_hex_days(self) -> None:
+        sat_only = LockSchedule(
+            days_of_week=DaysOfWeek(
+                sun=False,
+                mon=False,
+                tue=False,
+                wed=False,
+                thu=False,
+                fri=False,
+                sat=True,
+            ),
+            start_hour=0,
+            start_minute=5,
+        )
+        assert sat_only.to_json(1) == {
+            "scheduleNum": 1,
+            "startHour": 0,
+            "startMinute": 5,
+            "daysOfWeek": "01",
+            "disabled": 0,
+        }
+        disabled_empty = LockSchedule(
+            days_of_week=DaysOfWeek(*(False,) * 7),
+            start_hour=23,
+            start_minute=59,
+            enabled=False,
+        )
+        assert disabled_empty.to_json(2) == {
+            "scheduleNum": 2,
+            "startHour": 23,
+            "startMinute": 59,
+            "daysOfWeek": "00",
+            "disabled": 1,
+        }
+
+    @pytest.mark.parametrize("bad_hour", [-1, 24, True, False, 1.5, "22"])
+    def test_rejects_invalid_start_hour(self, bad_hour: Any) -> None:
+        with pytest.raises(ValueError, match="start_hour"):
+            LockSchedule(start_hour=bad_hour)
+
+    @pytest.mark.parametrize("bad_minute", [-1, 60, True, False, 0.5, "0"])
+    def test_rejects_invalid_start_minute(self, bad_minute: Any) -> None:
+        with pytest.raises(ValueError, match="start_minute"):
+            LockSchedule(start_minute=bad_minute)
+
+    def test_rejects_invalid_days_of_week_type(self) -> None:
+        with pytest.raises(TypeError, match="days_of_week"):
+            LockSchedule(days_of_week="7F")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad_day", [5, 1, 0, "x", None])
+    def test_rejects_non_bool_days_of_week_fields(self, bad_day: Any) -> None:
+        with pytest.raises(TypeError, match="All days_of_week fields must be bool"):
+            LockSchedule(days_of_week=DaysOfWeek(sun=bad_day))
+        sched = LockSchedule()
+        sched.days_of_week.sun = bad_day
+        with pytest.raises(TypeError, match="All days_of_week fields must be bool"):
+            sched.to_json(1)
+
+    def test_rejects_invalid_enabled_type(self) -> None:
+        with pytest.raises(TypeError, match="enabled"):
+            LockSchedule(enabled=1)  # type: ignore[arg-type]
+
+    def test_rejects_enabled_with_no_days(self) -> None:
+        with pytest.raises(ValueError, match="at least one day"):
+            LockSchedule(days_of_week=DaysOfWeek(*(False,) * 7), enabled=True)
+
+    def test_to_json_revalidates_after_mutation(self) -> None:
+        sched = LockSchedule()
+        sched.start_hour = 99
+        with pytest.raises(ValueError, match="start_hour"):
+            sched.to_json(1)
+
+    @pytest.mark.parametrize("bad_num", [0, -1, True, "1"])
+    def test_to_json_rejects_invalid_schedule_num(self, bad_num: Any) -> None:
+        sched = LockSchedule()
+        with pytest.raises(ValueError, match="schedule_num"):
+            sched.to_json(bad_num)
+
+    def test_from_json(self) -> None:
+        sched = LockSchedule.from_json(
+            {
+                "scheduleNum": 1,
+                "startHour": 21,
+                "startMinute": 30,
+                "daysOfWeek": "3E",
+                "disabled": 0,
+            }
+        )
+        assert sched == LockSchedule(
+            days_of_week=DaysOfWeek.from_str("3E"),
+            start_hour=21,
+            start_minute=30,
+            enabled=True,
+        )
+
+    def test_from_json_disabled_or_empty_days(self) -> None:
+        # disabled=1 -> disabled
+        assert (
+            LockSchedule.from_json(
+                {
+                    "scheduleNum": 1,
+                    "startHour": 22,
+                    "startMinute": 0,
+                    "daysOfWeek": "7F",
+                    "disabled": 1,
+                }
+            ).enabled
+            is False
+        )
+        # disabled=False (bool, not int) -> not treated as 0
+        assert (
+            LockSchedule.from_json(
+                {
+                    "scheduleNum": 1,
+                    "startHour": 22,
+                    "startMinute": 0,
+                    "daysOfWeek": "7F",
+                    "disabled": False,
+                }
+            ).enabled
+            is False
+        )
+        # disabled=0 but daysOfWeek="00" -> treated as disabled, does not crash
+        assert (
+            LockSchedule.from_json(
+                {
+                    "scheduleNum": 1,
+                    "startHour": 22,
+                    "startMinute": 0,
+                    "daysOfWeek": "00",
+                    "disabled": 0,
+                }
+            ).enabled
+            is False
+        )
+        # Explicit None for startHour/startMinute/daysOfWeek uses defaults
+        assert LockSchedule.from_json(
+            {
+                "scheduleNum": 1,
+                "startHour": None,
+                "startMinute": None,
+                "daysOfWeek": None,
+                "disabled": 1,
+            }
+        ) == LockSchedule(
+            days_of_week=DaysOfWeek(*(False,) * 7),
+            start_hour=22,
+            start_minute=0,
+            enabled=False,
+        )
+
+
+class TestScheduledLocking:
+    def test_from_json_schedules_and_max_schedules(
+        self, mock_auth: Mock, lock_json: dict[str, Any]
+    ) -> None:
+        lock_json["attributes"]["maxSchedule"] = "2"
+        lock_json["attributes"]["scheduleParams"] = [
+            # Intentionally out of order to verify sorting by scheduleNum.
+            {
+                "scheduleNum": 2,
+                "startHour": 23,
+                "startMinute": 30,
+                "daysOfWeek": "41",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "3E",
+                "disabled": 0,
+            },
+        ]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.max_schedules == 2
+        assert lock.schedules == [
+            LockSchedule(
+                days_of_week=DaysOfWeek.from_str("3E"),
+                start_hour=22,
+                start_minute=0,
+                enabled=True,
+            ),
+            LockSchedule(
+                days_of_week=DaysOfWeek.from_str("41"),
+                start_hour=23,
+                start_minute=30,
+                enabled=False,
+            ),
+        ]
+
+    def test_from_json_filters_empty_disabled_placeholders(
+        self, mock_auth: Mock, lock_json: dict[str, Any]
+    ) -> None:
+        lock_json["attributes"]["scheduleParams"] = [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+        ]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.schedules == [
+            LockSchedule(
+                days_of_week=DaysOfWeek(),
+                start_hour=22,
+                start_minute=0,
+                enabled=True,
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        ("raw_max", "want"),
+        [
+            ("2", 2),
+            (" 3 ", 3),
+            (2, 2),
+            ("0", None),
+            (0, None),
+            ("-1", None),
+            (-1, None),
+            ("", None),
+            ("abc", None),
+            (None, None),
+            (True, None),
+        ],
+    )
+    def test_from_json_max_schedules_parsing(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        raw_max: Any,
+        want: int | None,
+    ) -> None:
+        lock_json["attributes"]["maxSchedule"] = raw_max
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.max_schedules == want
+
+    @pytest.mark.parametrize("raw_params", [None, [], "invalid"])
+    def test_from_json_empty_or_invalid_schedule_params(
+        self, mock_auth: Mock, lock_json: dict[str, Any], raw_params: Any
+    ) -> None:
+        lock_json["attributes"]["scheduleParams"] = raw_params
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.schedules == []
+
+    @pytest.mark.parametrize(
+        "bad_entry",
+        [
+            {
+                "scheduleNum": 1,
+                "startHour": "22",
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22.0,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 255,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": -1,
+                "startMinute": -1,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "ZZ",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": 127,
+                "disabled": 0,
+            },
+            "not-a-dict",
+        ],
+    )
+    def test_from_json_skips_malformed_schedule_entries(
+        self, mock_auth: Mock, lock_json: dict[str, Any], bad_entry: Any
+    ) -> None:
+        valid_entry = {
+            "scheduleNum": 2,
+            "startHour": 21,
+            "startMinute": 30,
+            "daysOfWeek": "7F",
+            "disabled": 0,
+        }
+        lock_json["attributes"]["scheduleParams"] = [bad_entry, valid_entry]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.schedules == [LockSchedule(start_hour=21, start_minute=30)]
+
+    def test_from_json_schedule_params_without_schedule_num(
+        self, mock_auth: Mock, lock_json: dict[str, Any]
+    ) -> None:
+        lock_json["attributes"]["scheduleParams"] = [
+            {"startHour": 21, "startMinute": 0, "daysOfWeek": "7F", "disabled": 0},
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "3E",
+                "disabled": 0,
+            },
+        ]
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert [s.start_hour for s in lock.schedules] == [22, 21]
+
+    @pytest.mark.parametrize(
+        ("device_type", "firmware", "feature_flag", "want"),
+        [
+            ("be489wifi", "10.00.00264232", 1, True),
+            ("be489wifi", None, 1, True),
+            ("be489wifi", "10.00.00264232", 0, False),
+            ("be499wifi", "4.18.0", 1, True),
+            ("be499wifi2", "04.00.01", 1, True),
+            ("be499ble", "10.0.0", 1, True),
+            ("be499wifi", "3.99.99", 1, False),
+            ("be499wifi", None, 1, False),
+            ("be499wifi", "unknown", 1, False),
+            ("be499wifi", "4.18.0", 0, False),
+        ],
+    )
+    def test_supports_scheduled_locking(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        device_type: str,
+        firmware: str | None,
+        feature_flag: int,
+        want: bool,
+    ) -> None:
+        lock_json["devicetypeId"] = device_type
+        if firmware is None:
+            lock_json["attributes"].pop("mainFirmwareVersion", None)
+        else:
+            lock_json["attributes"]["mainFirmwareVersion"] = firmware
+        lock_json["attributes"]["supportedFeatures"] = {
+            "scheduledLocking": feature_flag
+        }
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.supports_scheduled_locking is want
+
+    def test_diagnostics_includes_schedule_params(
+        self, mock_auth: Mock, lock_json: dict[str, Any]
+    ) -> None:
+        params = [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            }
+        ]
+        lock_json["attributes"]["scheduleParams"] = params
+        lock_json["attributes"]["maxSchedule"] = "2"
+        diag = Lock.from_json(mock_auth, lock_json).get_diagnostics()
+        assert diag["attributes"]["scheduleParams"] == params
+        assert diag["attributes"]["maxSchedule"] == "2"
+
+    def test_set_schedules_single(
+        self, mock_auth: Mock, wifi_lock: Lock, lock_json: dict[str, Any]
+    ) -> None:
+        sched = LockSchedule(
+            days_of_week=DaysOfWeek(sun=False, sat=False),
+            start_hour=22,
+            start_minute=30,
+        )
+        updated = deepcopy(lock_json)
+        updated["attributes"]["scheduleParams"] = [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 30,
+                "daysOfWeek": "3E",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+        ]
+        mock_auth.request.return_value = Mock(json=Mock(return_value=updated))
+        wifi_lock.set_schedules([sched])
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={
+                "attributes": {
+                    "scheduleLock": {
+                        "maxSchedules": 2,
+                        "scheduleParams": [
+                            {
+                                "scheduleNum": 1,
+                                "startHour": 22,
+                                "startMinute": 30,
+                                "daysOfWeek": "3E",
+                                "disabled": 0,
+                            },
+                            {
+                                "scheduleNum": 2,
+                                "startHour": 22,
+                                "startMinute": 0,
+                                "daysOfWeek": "00",
+                                "disabled": 1,
+                            },
+                        ],
+                    }
+                }
+            },
+        )
+        assert wifi_lock.schedules == [sched]
+
+    def test_set_schedules_empty_disables_all(
+        self, mock_auth: Mock, wifi_lock: Lock, lock_json: dict[str, Any]
+    ) -> None:
+        updated = deepcopy(lock_json)
+        updated["attributes"]["scheduleParams"] = [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "00",
+                "disabled": 1,
+            },
+        ]
+        mock_auth.request.return_value = Mock(json=Mock(return_value=updated))
+        wifi_lock.set_schedules([])
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={
+                "attributes": {
+                    "scheduleLock": {
+                        "maxSchedules": 2,
+                        "scheduleParams": [
+                            {
+                                "scheduleNum": 1,
+                                "startHour": 22,
+                                "startMinute": 0,
+                                "daysOfWeek": "00",
+                                "disabled": 1,
+                            },
+                            {
+                                "scheduleNum": 2,
+                                "startHour": 22,
+                                "startMinute": 0,
+                                "daysOfWeek": "00",
+                                "disabled": 1,
+                            },
+                        ],
+                    }
+                }
+            },
+        )
+        assert wifi_lock.schedules == []
+
+    def test_set_schedules_places_enabled_before_disabled(
+        self, mock_auth: Mock, wifi_lock: Lock, lock_json: dict[str, Any]
+    ) -> None:
+        disabled = LockSchedule(start_hour=21, enabled=False)
+        enabled = LockSchedule(start_hour=22, enabled=True)
+        mock_auth.request.return_value = Mock(json=Mock(return_value=lock_json))
+        wifi_lock.set_schedules([disabled, enabled])
+        sent = mock_auth.request.call_args.kwargs["json"]["attributes"]["scheduleLock"]
+        assert sent["scheduleParams"] == [
+            {
+                "scheduleNum": 1,
+                "startHour": 22,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 0,
+            },
+            {
+                "scheduleNum": 2,
+                "startHour": 21,
+                "startMinute": 0,
+                "daysOfWeek": "7F",
+                "disabled": 1,
+            },
+        ]
+
+    def test_set_schedules_validation_errors(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        s1 = LockSchedule(start_hour=22, start_minute=0)
+        s2 = LockSchedule(start_hour=23, start_minute=0)
+        s3 = LockSchedule(start_hour=20, start_minute=0)
+
+        with pytest.raises(ValueError, match="At most 2 schedules"):
+            wifi_lock.set_schedules([s1, s2, s3])
+
+        with pytest.raises(ValueError, match="Duplicate enabled lock schedules"):
+            wifi_lock.set_schedules([s1, LockSchedule(start_hour=22, start_minute=0)])
+
+        with pytest.raises(TypeError, match="Expected LockSchedule"):
+            wifi_lock.set_schedules(["not-a-schedule"])  # type: ignore[list-item]
+
+        for bad_seq in ("", b"", bytearray()):
+            with pytest.raises(TypeError, match="sequence of LockSchedule"):
+                wifi_lock.set_schedules(bad_seq)  # type: ignore[arg-type]
+
+        mock_auth.request.assert_not_called()
+
+    def test_set_schedules_max_schedules_wire_limit(
+        self, mock_auth: Mock, wifi_lock: Lock, lock_json: dict[str, Any]
+    ) -> None:
+        s1 = LockSchedule(start_hour=22, start_minute=0)
+        s2 = LockSchedule(start_hour=23, start_minute=0)
+        s3 = LockSchedule(start_hour=20, start_minute=0)
+        mock_auth.request.return_value = Mock(json=Mock(return_value=lock_json))
+
+        # max_schedules=1 enforces at most 1 entry, still sends 2 wire slots.
+        wifi_lock.max_schedules = 1
+        with pytest.raises(ValueError, match="At most 1 schedules"):
+            wifi_lock.set_schedules([s1, s2])
+        wifi_lock.set_schedules([s1])
+        sent = mock_auth.request.call_args.kwargs["json"]["attributes"]["scheduleLock"]
+        assert sent["maxSchedules"] == 2
+        assert len(sent["scheduleParams"]) == 2
+
+        # max_schedules=4 still caps at 2 wire slots (matching the app).
+        wifi_lock.max_schedules = 4
+        with pytest.raises(ValueError, match="At most 2 schedules"):
+            wifi_lock.set_schedules([s1, s2, s3])
+
+        # bool max_schedules is ignored (not treated as int 1 / emitted as True).
+        wifi_lock.max_schedules = True
+        wifi_lock.set_schedules([s1, s2])
+        sent = mock_auth.request.call_args.kwargs["json"]["attributes"]["scheduleLock"]
+        assert type(sent["maxSchedules"]) is int
+        assert sent["maxSchedules"] == 2
+
+    def test_set_schedules_unauthenticated(self) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().set_schedules([])

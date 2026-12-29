@@ -47,6 +47,10 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.lock.LockSchedule
+   :members:
+   :undoc-members:
+
 .. autoclass:: pyschlage.code.AccessCode
    :members:
    :undoc-members:
