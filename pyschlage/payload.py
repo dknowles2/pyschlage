@@ -187,6 +187,7 @@ class AccessCodeJson(TypedDict):
     schedule1: RecurringScheduleJson | None
     schedule2: NotRequired[RecurringScheduleJson | None]
     accessCodeLength: NotRequired[int]
+    accessCodeSource: NotRequired[int | None]
     disabled: NotRequired[int | None]
 
 

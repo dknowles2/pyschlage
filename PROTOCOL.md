@@ -679,7 +679,10 @@ convert with a known lock timezone.
 Write bodies also have `notificationEnabled` (int bool). The notification is
 a separate object. See below.
 
-`pyschlage` does not model `accessCodeSource`.
+`pyschlage` exposes `accessCodeSource` as `AccessCode.source` (`int | None`).
+The Schlage Home 8.2.0 app treats codes with `accessCodeSource > 1` (or a
+`friendlyName` containing `"Homekit-0000"`) as HomeKit/Matter access codes.
+`accessCodeSource` is read-only and is not included in write payloads.
 
 ### Credentials (key fobs)
 

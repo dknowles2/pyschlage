@@ -57,6 +57,20 @@ class TestAccessCode:
         access_code_json.pop("notification")
         assert to_json == access_code_json
 
+    @pytest.mark.parametrize("source", [0, 1, 2, None])
+    def test_from_json_source(
+        self,
+        mock_auth: Mock,
+        access_code_json: dict[str, Any],
+        wifi_device: Device,
+        source: int | None,
+    ):
+        json = deepcopy(access_code_json)
+        json["accessCodeSource"] = source
+        code = AccessCode.from_json(mock_auth, json, wifi_device)
+        assert code.source == source
+        assert "accessCodeSource" not in code.to_json()
+
     def test_to_from_json_multi_schedule(
         self, mock_auth: Mock, access_code_json: dict[str, Any], wifi_device: Device
     ):
