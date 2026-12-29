@@ -24,6 +24,7 @@ from pyschlage.device import (
     OperatingMode,
 )
 from pyschlage.exceptions import BleSessionError, UWeaveError
+from pyschlage.lock import DualDoorConfig
 
 from .test_session import CAT, USER_ID, FakeLock, sat
 
@@ -291,6 +292,107 @@ class TestMergeLockState:
 
     def test_a_non_map_report_changes_nothing(self, wifi_lock_snapshot: Lock) -> None:
         assert backend.merge_lock_state(wifi_lock_snapshot, None) is wifi_lock_snapshot
+
+    def test_decodes_dual_door_keys(self, wifi_lock_snapshot: Lock) -> None:
+        lock = backend.merge_lock_state(
+            wifi_lock_snapshot,
+            {
+                uweave.REPORT_DUAL_DOOR_PAIRING: 1,
+                uweave.REPORT_DUAL_DOOR_MAC: bytes.fromhex("aabbccddeeff"),
+                uweave.REPORT_DUAL_DOOR_CONFIG: 5,
+            },
+        )
+        assert lock.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+            unlock_together=True,
+            lock_together=False,
+            deadlock_together=True,
+        )
+
+    def test_merges_partial_dual_door_update_preserving_existing(
+        self, wifi_lock_snapshot: Lock
+    ) -> None:
+        existing = DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+            unlock_together=True,
+            lock_together=False,
+            deadlock_together=False,
+        )
+        start = replace(wifi_lock_snapshot, dual_door=existing)
+        lock = backend.merge_lock_state(start, {uweave.REPORT_DUAL_DOOR_CONFIG: 6})
+        assert lock.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+            unlock_together=False,
+            lock_together=True,
+            deadlock_together=True,
+        )
+
+    def test_dual_door_negative_config_sentinel_clears_flags(
+        self, wifi_lock_snapshot: Lock
+    ) -> None:
+        start = replace(
+            wifi_lock_snapshot,
+            dual_door=DualDoorConfig(
+                paired=True,
+                linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+                unlock_together=True,
+                lock_together=True,
+                deadlock_together=True,
+            ),
+        )
+        lock = backend.merge_lock_state(
+            start,
+            {
+                uweave.REPORT_DUAL_DOOR_PAIRING: 0,
+                uweave.REPORT_DUAL_DOOR_MAC: b"",
+                uweave.REPORT_DUAL_DOOR_CONFIG: -1,
+            },
+        )
+        assert lock.dual_door == DualDoorConfig(
+            paired=False,
+            linked_device_mac_address=None,
+            unlock_together=False,
+            lock_together=False,
+            deadlock_together=False,
+        )
+
+    @pytest.mark.parametrize(
+        ("raw_mac", "expected_mac"),
+        [
+            ("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FF"),
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_dual_door_mac_str_and_none(
+        self,
+        wifi_lock_snapshot: Lock,
+        raw_mac: str | None,
+        expected_mac: str | None,
+    ) -> None:
+        start = replace(
+            wifi_lock_snapshot,
+            dual_door=DualDoorConfig(
+                paired=True, linked_device_mac_address="11:22:33:44:55:66"
+            ),
+        )
+        lock = backend.merge_lock_state(start, {uweave.REPORT_DUAL_DOOR_MAC: raw_mac})
+        assert lock.dual_door is not None
+        assert lock.dual_door.linked_device_mac_address == expected_mac
+
+    def test_dual_door_ignores_malformed_values(self, wifi_lock_snapshot: Lock) -> None:
+        lock = backend.merge_lock_state(
+            wifi_lock_snapshot,
+            {
+                uweave.REPORT_DUAL_DOOR_PAIRING: 2,
+                uweave.REPORT_DUAL_DOOR_MAC: 123,
+                uweave.REPORT_DUAL_DOOR_CONFIG: True,
+            },
+        )
+        assert lock.dual_door is None
 
 
 class TestBleBackend:

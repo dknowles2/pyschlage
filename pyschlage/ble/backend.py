@@ -31,7 +31,7 @@ from ..aio.backend import Setting
 from ..aio.lock import Lock
 from ..device import AlarmMode, BatteryState, DoorState, OperatingMode
 from ..exceptions import BleSessionError, UWeaveError
-from ..lock import lock_state_booleans
+from ..lock import DualDoorConfig, lock_state_booleans
 from . import framing, uweave
 from .session import CatMinter, Session
 
@@ -71,6 +71,40 @@ _REPORT_ENUMS: tuple[tuple[int, str, type[IntEnum]], ...] = (
 )
 
 
+def _merge_dual_door(
+    existing: DualDoorConfig | None, report: dict[Any, Any]
+) -> DualDoorConfig | None:
+    """Merges dual-door keys (128-130) from a BLE lock-state report."""
+    changes: dict[str, Any] = {}
+    if uweave.REPORT_DUAL_DOOR_PAIRING in report:
+        raw_paired = report[uweave.REPORT_DUAL_DOOR_PAIRING]
+        if type(raw_paired) is bool or (
+            type(raw_paired) is int and raw_paired in (0, 1)
+        ):
+            changes["paired"] = bool(raw_paired)
+    if uweave.REPORT_DUAL_DOOR_MAC in report:
+        raw_mac = report[uweave.REPORT_DUAL_DOOR_MAC]
+        if isinstance(raw_mac, (bytes, bytearray)):
+            changes["linked_device_mac_address"] = (
+                bytes(raw_mac).hex(":").upper() or None
+            )
+        elif isinstance(raw_mac, str):
+            changes["linked_device_mac_address"] = raw_mac or None
+        elif raw_mac is None:
+            changes["linked_device_mac_address"] = None
+    if uweave.REPORT_DUAL_DOOR_CONFIG in report:
+        raw_config = report[uweave.REPORT_DUAL_DOOR_CONFIG]
+        if type(raw_config) is int:
+            config = max(raw_config, 0)
+            changes["unlock_together"] = bool(config & 1)
+            changes["lock_together"] = bool(config & 2)
+            changes["deadlock_together"] = bool(config & 4)
+    if not changes:
+        return existing
+    base = existing if existing is not None else DualDoorConfig()
+    return replace(base, **changes)
+
+
 def merge_lock_state(lock: Lock, report: Any) -> Lock:
     """Merges a lock-state report into a snapshot.
 
@@ -105,6 +139,9 @@ def merge_lock_state(lock: Lock, report: Any) -> Lock:
     for key, name, enum in _REPORT_ENUMS:
         if key in report:
             changes[name] = enum(report[key])
+    dual_door = _merge_dual_door(lock.dual_door, report)
+    if dual_door != lock.dual_door:
+        changes["dual_door"] = dual_door
     return replace(lock, **changes) if changes else lock
 
 
