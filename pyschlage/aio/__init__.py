@@ -1,7 +1,7 @@
 """Asynchronous client library for interacting with Schlage WiFi locks."""
 
 from ..credential import CredentialType
-from ..lock import LockSchedule
+from ..lock import DualDoorConfig, LockSchedule, RelatedDevice
 from .backend import CloudBackend, LockBackend, Setting
 from .client import Schlage, connect
 from .code import AccessCode, NewAccessCode
@@ -15,10 +15,12 @@ __all__ = (
     "CloudBackend",
     "Credential",
     "CredentialType",
+    "DualDoorConfig",
     "Lock",
     "LockBackend",
     "LockSchedule",
     "NewAccessCode",
+    "RelatedDevice",
     "Schlage",
     "Setting",
     "Transport",

@@ -3,6 +3,15 @@
 from .api import Schlage
 from .auth import Auth
 from .credential import Credential, CredentialType
-from .lock import Lock, LockSchedule
+from .lock import DualDoorConfig, Lock, LockSchedule, RelatedDevice
 
-__all__ = ("Auth", "Credential", "CredentialType", "Lock", "LockSchedule", "Schlage")
+__all__ = (
+    "Auth",
+    "Credential",
+    "CredentialType",
+    "DualDoorConfig",
+    "Lock",
+    "LockSchedule",
+    "RelatedDevice",
+    "Schlage",
+)

@@ -70,6 +70,10 @@ _MAX_SCHEDULE_HOUR = 23
 _MIN_SCHEDULE_MINUTE = 0
 _MAX_SCHEDULE_MINUTE = 59
 _ENCODE_PLUS_SCHEDULE_MIN_FIRMWARE_MAJOR = 4
+_DUAL_DOOR_UNLOCK_TOGETHER = 1 << 0
+_DUAL_DOOR_LOCK_TOGETHER = 1 << 1
+_DUAL_DOOR_DEADLOCK_TOGETHER = 1 << 2
+_DUAL_DOOR_KEYS = ("pairingStatus", "linkedDevMacAddr", "config")
 _ACCESS_CODE_LIMIT_BY_DEVICE_TYPE: dict[DeviceType, int] = {
     DeviceType.ENCODE: 100,
     DeviceType.ENCODE_PLUS: 100,
@@ -147,6 +151,139 @@ class SupportedFeatures:
             scheduled_locking=(json.get("scheduledLocking") or 0) >= 1,
             variable_length_access_codes=(json.get("vlac") or 0) >= 1,
             wifi_update_command=(json.get("wifiUpdateCommand") or 0) >= 1,
+        )
+
+
+@dataclass(frozen=True)
+class RelatedDevice:
+    """A related device entry from ``relatedDevices``.
+
+    In the Schlage cloud service, ``relatedDevices`` links Schlage Sense
+    (``be479``) locks and Sense WiFi Bridges (``br400``). It is not used for
+    Selene dual-door linked locks (see :class:`DualDoorConfig`).
+    """
+
+    device_id: str
+    """Schlage-generated unique device identifier."""
+
+    device_type: str = ""
+    """The device type of the related device."""
+
+    name: str = ""
+    """User-specified name of the related device."""
+
+    physical_id: str = ""
+    """Physical identifier (typically MAC address) of the related device."""
+
+    role: str | None = None
+    """User role on the related device, if reported."""
+
+    @classmethod
+    def from_json(cls, json: Mapping[str, Any]) -> RelatedDevice:
+        """Creates a RelatedDevice from a JSON mapping.
+
+        :meta private:
+        """
+        device_id = json.get("deviceId")
+        if not isinstance(device_id, str) or not device_id:
+            raise ValueError("RelatedDevice requires a non-empty string deviceId.")
+        raw_type = json.get("devicetypeId")
+        raw_name = json.get("name")
+        raw_physical_id = json.get("physicalId")
+        raw_role = json.get("role")
+        return cls(
+            device_id=device_id,
+            device_type=raw_type if isinstance(raw_type, str) else "",
+            name=raw_name if isinstance(raw_name, str) else "",
+            physical_id=raw_physical_id if isinstance(raw_physical_id, str) else "",
+            role=raw_role if isinstance(raw_role, str) and raw_role else None,
+        )
+
+
+@dataclass(frozen=True)
+class DualDoorConfig:
+    """Dual-door linked-lock configuration for Selene-family locks.
+
+    Parsed from ``attributes.dualDoorComm``. Dual-door pairing and unpairing
+    happen over Bluetooth LE; the cloud API exposes pairing status, the linked
+    lock's MAC address, and synchronization options via a 3-bit bitmask.
+    """
+
+    paired: bool = False
+    """Whether this lock is paired with a linked dual-door lock."""
+
+    linked_device_mac_address: str | None = None
+    """MAC address of the linked lock (``linkedDevMacAddr``), or None."""
+
+    unlock_together: bool = False
+    """Whether unlocking one lock also unlocks the linked lock (bit ``1``)."""
+
+    lock_together: bool = False
+    """Whether locking one lock also locks the linked lock (bit ``2``)."""
+
+    deadlock_together: bool = False
+    """Whether deadlocking one lock also deadlocks the linked lock (bit ``4``)."""
+
+    def to_bitmask(self) -> int:
+        """Returns the 3-bit integer bitmask for the dual-door sync options.
+
+        Bit ``1`` is :attr:`unlock_together`, bit ``2`` is
+        :attr:`lock_together`, and bit ``4`` is :attr:`deadlock_together`.
+
+        :rtype: int
+        """
+        mask = 0
+        if self.unlock_together:
+            mask |= _DUAL_DOOR_UNLOCK_TOGETHER
+        if self.lock_together:
+            mask |= _DUAL_DOOR_LOCK_TOGETHER
+        if self.deadlock_together:
+            mask |= _DUAL_DOOR_DEADLOCK_TOGETHER
+        return mask
+
+    @classmethod
+    def from_json(cls, json: Mapping[str, Any]) -> DualDoorConfig:
+        """Creates a DualDoorConfig from a JSON mapping.
+
+        :meta private:
+        """
+        if not any(key in json for key in _DUAL_DOOR_KEYS):
+            raise ValueError("dualDoorComm object contains no recognized fields.")
+
+        raw_paired = json.get("pairingStatus")
+        if raw_paired is None:
+            paired = False
+        elif type(raw_paired) is bool:
+            paired = raw_paired
+        elif type(raw_paired) is int and raw_paired in (0, 1):
+            paired = bool(raw_paired)
+        else:
+            raise TypeError(f"pairingStatus must be a bool or 0/1, got {raw_paired!r}")
+
+        raw_mac = json.get("linkedDevMacAddr")
+        if raw_mac is None:
+            linked_mac = None
+        elif isinstance(raw_mac, str):
+            linked_mac = raw_mac or None
+        else:
+            raise TypeError(
+                f"linkedDevMacAddr must be a str or None, got {type(raw_mac).__name__}"
+            )
+
+        raw_config = json.get("config")
+        if raw_config is None:
+            config = 0
+        elif type(raw_config) is int and raw_config >= 0:
+            config = raw_config
+        else:
+            raise TypeError(f"config must be a non-negative int, got {raw_config!r}")
+
+        return cls(
+            paired=paired,
+            linked_device_mac_address=linked_mac,
+            unlock_together=bool(config & _DUAL_DOOR_UNLOCK_TOGETHER),
+            lock_together=bool(config & _DUAL_DOOR_LOCK_TOGETHER),
+            deadlock_together=bool(config & _DUAL_DOOR_DEADLOCK_TOGETHER),
         )
 
 
@@ -282,6 +419,8 @@ _DIAGNOSTICS_ALLOWED = [
     "attributes.diagnostics.filterVoltage",
     "attributes.diagnostics.noLoadVoltage",
     "attributes.doorState",
+    "attributes.dualDoorComm.config",
+    "attributes.dualDoorComm.pairingStatus",
     "attributes.firmwareUpdate",
     "attributes.hardwareVersion",
     "attributes.homePosCurrentMax",
@@ -386,6 +525,8 @@ class LockFields(TypedDict):
     schedules: list[LockSchedule]
     max_schedules: int | None
     supported_features: SupportedFeatures
+    related_devices: list[RelatedDevice]
+    dual_door: DualDoorConfig | None
     users: dict[str, User]
     _cat: str
     _sat: str
@@ -436,6 +577,164 @@ def _parse_schedules(raw: Any) -> list[LockSchedule]:
         if sched.enabled or any(astuple(sched.days_of_week)):
             schedules.append(sched)
     return schedules
+
+
+def _parse_related_devices(raw: Any) -> list[RelatedDevice]:
+    """Parses ``relatedDevices`` into a list of RelatedDevice objects.
+
+    Non-list values and malformed or non-dict entries are skipped so that an
+    unexpected payload never breaks lock parsing.
+    """
+    if not isinstance(raw, list):
+        return []
+    related: list[RelatedDevice] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            related.append(RelatedDevice.from_json(entry))
+        except (ValueError, TypeError):
+            continue
+    return related
+
+
+def _parse_dual_door(raw: Any) -> DualDoorConfig | None:
+    """Parses ``attributes.dualDoorComm`` into a DualDoorConfig or None.
+
+    Missing, empty, or malformed values return ``None`` rather than failing
+    lock parsing.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return DualDoorConfig.from_json(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def dual_door_config_to_bitmask(
+    *,
+    unlock_together: bool,
+    lock_together: bool,
+    deadlock_together: bool,
+) -> int:
+    """Validates strict boolean dual-door flags and returns their 3-bit bitmask.
+
+    :meta private:
+    """
+    for name, value in (
+        ("unlock_together", unlock_together),
+        ("lock_together", lock_together),
+        ("deadlock_together", deadlock_together),
+    ):
+        if type(value) is not bool:
+            raise TypeError(f"{name} must be a bool, got {type(value).__name__}")
+    return DualDoorConfig(
+        unlock_together=unlock_together,
+        lock_together=lock_together,
+        deadlock_together=deadlock_together,
+    ).to_bitmask()
+
+
+def _owner_user_id(users: Mapping[str, User], fallback_user_id: str) -> str:
+    """Returns the lock owner's user ID, or ``fallback_user_id`` if none."""
+    for user in users.values():
+        if user.role and user.role.lower() == "owner" and user.user_id:
+            return user.user_id
+    return fallback_user_id
+
+
+def _validate_bridge_link_args(
+    bridge_device_id: str,
+    device_id: str,
+    device_type: str,
+    mac_address: str | None,
+) -> tuple[str, str, str]:
+    if not isinstance(bridge_device_id, str) or not bridge_device_id.strip():
+        raise ValueError("bridge_device_id must be a non-empty string.")
+    if not isinstance(device_id, str) or not device_id.strip():
+        raise ValueError("Lock must have a non-empty device_id.")
+    if not isinstance(device_type, str) or not device_type.startswith(DeviceType.SENSE):
+        raise ValueError(
+            "Only Schlage Sense (be479) locks can be linked or unlinked with a bridge."
+        )
+    if not isinstance(mac_address, str) or not mac_address.strip():
+        raise ValueError("Lock must have a mac_address to link or unlink a bridge.")
+    return bridge_device_id.strip(), device_id.strip(), mac_address.strip()
+
+
+def link_lock_to_bridge_request(
+    bridge_device_id: str,
+    *,
+    device_id: str,
+    device_type: str,
+    mac_address: str | None,
+    cat: str,
+    sat: str,
+    users: Mapping[str, User],
+    fallback_user_id: str,
+) -> request.Request:
+    """Builds a ``linklock`` command request for a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    bridge_id, lock_id, mac = _validate_bridge_link_args(
+        bridge_device_id, device_id, device_type, mac_address
+    )
+    if not cat or not sat:
+        raise ValueError("Lock must have CAT and SAT tokens to link to a bridge.")
+    return request.link_lock(
+        bridge_id,
+        device_id=lock_id,
+        device_type=device_type,
+        mac_address=mac,
+        cat=cat,
+        sat=sat,
+        user_id=_owner_user_id(users, fallback_user_id),
+    )
+
+
+def unlink_lock_from_bridge_request(
+    bridge_device_id: str,
+    *,
+    device_id: str,
+    device_type: str,
+    mac_address: str | None,
+    users: Mapping[str, User],
+    fallback_user_id: str,
+) -> request.Request:
+    """Builds an ``unlinklock`` command request for a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    bridge_id, lock_id, mac = _validate_bridge_link_args(
+        bridge_device_id, device_id, device_type, mac_address
+    )
+    return request.unlink_lock(
+        bridge_id,
+        device_id=lock_id,
+        device_type=device_type,
+        mac_address=mac,
+        user_id=_owner_user_id(users, fallback_user_id),
+    )
+
+
+def check_command_error(resp_json: Any, default_message: str) -> None:
+    """Raises ``UnknownError`` if a command response carries an ``error`` object.
+
+    :meta private:
+    """
+    if not isinstance(resp_json, dict):
+        return
+    error = resp_json.get("error")
+    if not isinstance(error, dict) or not error:
+        return
+    message = error.get("message")
+    status_code = error.get("statusCode")
+    raise UnknownError(
+        message if isinstance(message, str) and message else default_message,
+        status_code=(status_code if type(status_code) is int else None),
+    )
 
 
 def _firmware_major_version(firmware_version: str | None) -> int:
@@ -602,6 +901,8 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "schedules": _parse_schedules(attributes.get("scheduleParams")),
         "max_schedules": _parse_max_schedules(attributes.get("maxSchedule")),
         "supported_features": supported_features,
+        "related_devices": _parse_related_devices(json.get("relatedDevices")),
+        "dual_door": _parse_dual_door(attributes.get("dualDoorComm")),
         "_cat": json.get("CAT", ""),
         # The app reads the BLE session tokens from the attributes map. The
         # same document also has them at the top level. Use the attributes
@@ -885,6 +1186,17 @@ class Lock(Device):
 
     supported_features: SupportedFeatures = field(default_factory=SupportedFeatures)
     """Capabilities advertised by the lock."""
+
+    related_devices: list[RelatedDevice] = field(default_factory=list)
+    """Related devices associated with this lock.
+
+    Used by Schlage Sense (``be479``) locks and Sense WiFi Bridges
+    (``br400``) to link a Sense lock to its bridge; not used for Selene
+    dual-door linking.
+    """
+
+    dual_door: DualDoorConfig | None = None
+    """Dual-door linked-lock configuration reported by Selene locks, or None."""
 
     users: dict[str, User] = field(default_factory=dict)
     """Users with access to this lock, keyed by their ID."""
@@ -1367,3 +1679,38 @@ class Lock(Device):
             schedules, max_schedules=self.max_schedules
         )
         self._put_attributes({"scheduleLock": schedule_lock})
+
+    def set_dual_door_config(
+        self,
+        *,
+        unlock_together: bool,
+        lock_together: bool,
+        deadlock_together: bool,
+    ) -> None:
+        """Sets the dual-door linked-lock synchronization options.
+
+        Supported on Selene-family locks (Selene Secure always; Selene Entrance
+        when :attr:`dual_door` ``.paired`` is True). Sends
+        ``PUT devices/{deviceId}`` with
+        ``{"attributes": {"dualDoorComm": {"config": <bitmask>}}}`` and
+        updates this lock from the response.
+
+        :param unlock_together: Unlock the linked lock when this lock unlocks.
+        :type unlock_together: bool
+        :param lock_together: Lock the linked lock when this lock locks.
+        :type lock_together: bool
+        :param deadlock_together: Deadlock the linked lock when this lock
+            deadlocks.
+        :type deadlock_together: bool
+        :raise TypeError: When any flag is not a ``bool``.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        bitmask = dual_door_config_to_bitmask(
+            unlock_together=unlock_together,
+            lock_together=lock_together,
+            deadlock_together=deadlock_together,
+        )
+        self._put_attributes({"dualDoorComm": {"config": bitmask}})

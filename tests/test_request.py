@@ -90,3 +90,55 @@ class TestMaintenanceRequests:
             "devices/__bridge_uuid__/commands",
             json={"name": "pingbridge", "data": {}},
         )
+
+
+class TestBridgeLinkCommands:
+    def test_link_lock(self) -> None:
+        req = request.link_lock(
+            "__bridge_uuid__",
+            device_id="__lock_uuid__",
+            device_type="be479",
+            mac_address="EA:10:CA:87:19:F6",
+            cat="abcdef",
+            sat="ghijkl",
+            user_id="user-uuid",
+        )
+        assert req == request.Request(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={
+                "name": "linklock",
+                "data": {
+                    "deviceId": "__lock_uuid__",
+                    "devicetypeId": "be479",
+                    "physicalId": "EA:10:CA:87:19:F6",
+                    "macAddress": "EA:10:CA:87:19:F6",
+                    "CAT": "abcdef",
+                    "SAT": "ghijkl",
+                    "userId": "user-uuid",
+                },
+            },
+        )
+
+    def test_unlink_lock(self) -> None:
+        req = request.unlink_lock(
+            "__bridge_uuid__",
+            device_id="__lock_uuid__",
+            device_type="be479",
+            mac_address="EA:10:CA:87:19:F6",
+            user_id="user-uuid",
+        )
+        assert req == request.Request(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={
+                "name": "unlinklock",
+                "data": {
+                    "deviceId": "__lock_uuid__",
+                    "devicetypeId": "be479",
+                    "physicalId": "EA:10:CA:87:19:F6",
+                    "macAddress": "EA:10:CA:87:19:F6",
+                    "userId": "user-uuid",
+                },
+            },
+        )

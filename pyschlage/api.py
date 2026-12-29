@@ -3,13 +3,28 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+from typing import Any
+
+from requests import Response
 
 from . import request
 from .auth import Auth
 from .common import send
 from .exceptions import UnknownError
-from .lock import Lock
+from .lock import (
+    Lock,
+    check_command_error,
+    link_lock_to_bridge_request,
+    unlink_lock_from_bridge_request,
+)
 from .user import User
+
+
+def _response_json_or_none(resp: Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
 
 
 class Schlage:
@@ -78,3 +93,74 @@ class Schlage:
                 return False
             raise
         return True
+
+    def link_lock_to_bridge(self, bridge_device_id: str, lock: Lock) -> None:
+        """Links a Schlage Sense lock to a Sense WiFi Bridge (``br400``).
+
+        Sends a ``linklock`` command to ``POST devices/{bridge_device_id}/commands``.
+        Only Schlage Sense (``be479``) locks are supported; this is for Sense <->
+        Sense WiFi Bridge pairing, not Selene dual-door linking. Uses the lock
+        owner's user ID from :attr:`~pyschlage.lock.Lock.users`, falling back to
+        the authenticated user's ID when no owner is present. Does not refresh
+        ``lock``; call :meth:`~pyschlage.lock.Lock.refresh` to update
+        :attr:`~pyschlage.lock.Lock.related_devices`.
+
+        :param bridge_device_id: The device ID of the Sense WiFi Bridge.
+        :type bridge_device_id: str
+        :param lock: The Sense lock to link to the bridge.
+        :type lock: pyschlage.lock.Lock
+        :raise ValueError: When ``bridge_device_id`` is empty, ``lock`` is not a
+            Sense (``be479``) lock, or ``lock`` is missing required fields
+            (``device_id``, ``mac_address``, CAT, or SAT).
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        req = link_lock_to_bridge_request(
+            bridge_device_id,
+            device_id=lock.device_id,
+            device_type=lock.device_type,
+            mac_address=lock.mac_address,
+            cat=lock._cat,
+            sat=lock._sat,
+            users=lock.users,
+            fallback_user_id=self._auth.user_id,
+        )
+        resp = send(self._auth, req)
+        check_command_error(
+            _response_json_or_none(resp), "Failed to link lock to bridge"
+        )
+
+    def unlink_lock_from_bridge(self, bridge_device_id: str, lock: Lock) -> None:
+        """Unlinks a Schlage Sense lock from a Sense WiFi Bridge (``br400``).
+
+        Sends an ``unlinklock`` command to
+        ``POST devices/{bridge_device_id}/commands``. Only Schlage Sense
+        (``be479``) locks are supported; this is for Sense <-> Sense WiFi Bridge
+        unpairing, not Selene dual-door unlinking. Uses the lock owner's user ID
+        from :attr:`~pyschlage.lock.Lock.users`, falling back to the
+        authenticated user's ID when no owner is present. Does not refresh
+        ``lock``; call :meth:`~pyschlage.lock.Lock.refresh` to update
+        :attr:`~pyschlage.lock.Lock.related_devices`.
+
+        :param bridge_device_id: The device ID of the Sense WiFi Bridge.
+        :type bridge_device_id: str
+        :param lock: The Sense lock to unlink from the bridge.
+        :type lock: pyschlage.lock.Lock
+        :raise ValueError: When ``bridge_device_id`` is empty, ``lock`` is not a
+            Sense (``be479``) lock, or ``lock`` is missing required fields
+            (``device_id`` or ``mac_address``).
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        req = unlink_lock_from_bridge_request(
+            bridge_device_id,
+            device_id=lock.device_id,
+            device_type=lock.device_type,
+            mac_address=lock.mac_address,
+            users=lock.users,
+            fallback_user_id=self._auth.user_id,
+        )
+        resp = send(self._auth, req)
+        check_command_error(
+            _response_json_or_none(resp), "Failed to unlink lock from bridge"
+        )

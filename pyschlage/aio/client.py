@@ -18,7 +18,11 @@ from ..exceptions import UnknownError
 from ..lock import (
     LockSchedule,
     access_code_limit,
+    check_command_error,
+    dual_door_config_to_bitmask,
+    link_lock_to_bridge_request,
     schedule_lock_to_json,
+    unlink_lock_from_bridge_request,
 )
 from ..log import LockLog
 from ..notification import ON_UNLOCK_ACTION, id_for_access_code
@@ -316,6 +320,117 @@ class Schlage:
             request.put_lock_attributes(lock.device_id, {"scheduleLock": schedule_lock})
         )
         return lock.refreshed(resp)
+
+    async def set_dual_door_config(
+        self,
+        lock: Lock,
+        *,
+        unlock_together: bool,
+        lock_together: bool,
+        deadlock_together: bool,
+    ) -> Lock:
+        """Sets the dual-door linked-lock synchronization options for a lock.
+
+        Supported on Selene-family locks (Selene Secure always; Selene Entrance
+        when :attr:`~pyschlage.aio.Lock.dual_door` ``.paired`` is True). Sends
+        ``PUT devices/{deviceId}`` with
+        ``{"attributes": {"dualDoorComm": {"config": <bitmask>}}}`` and
+        returns the updated lock snapshot.
+
+        :param lock: The lock to modify.
+        :type lock: pyschlage.aio.Lock
+        :param unlock_together: Unlock the linked lock when this lock unlocks.
+        :type unlock_together: bool
+        :param lock_together: Lock the linked lock when this lock locks.
+        :type lock_together: bool
+        :param deadlock_together: Deadlock the linked lock when this lock
+            deadlocks.
+        :type deadlock_together: bool
+        :rtype: pyschlage.aio.Lock
+        :raise TypeError: When any flag is not a ``bool``.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        bitmask = dual_door_config_to_bitmask(
+            unlock_together=unlock_together,
+            lock_together=lock_together,
+            deadlock_together=deadlock_together,
+        )
+        resp = await self._transport.send(
+            request.put_lock_attributes(
+                lock.device_id, {"dualDoorComm": {"config": bitmask}}
+            )
+        )
+        return lock.refreshed(resp)
+
+    # -- Sense WiFi Bridge -------------------------------------------------
+
+    async def link_lock_to_bridge(self, bridge_device_id: str, lock: Lock) -> None:
+        """Links a Schlage Sense lock to a Sense WiFi Bridge (``br400``).
+
+        Sends a ``linklock`` command to ``POST devices/{bridge_device_id}/commands``.
+        Only Schlage Sense (``be479``) locks are supported; this is for Sense <->
+        Sense WiFi Bridge pairing, not Selene dual-door linking. Uses the lock
+        owner's user ID from :attr:`~pyschlage.aio.Lock.users`, falling back to
+        the authenticated user's ID when no owner is present. Does not return a
+        refreshed snapshot; call :meth:`get_lock` to observe updated
+        :attr:`~pyschlage.aio.Lock.related_devices`.
+
+        :param bridge_device_id: The device ID of the Sense WiFi Bridge.
+        :type bridge_device_id: str
+        :param lock: The Sense lock to link to the bridge.
+        :type lock: pyschlage.aio.Lock
+        :raise ValueError: When ``bridge_device_id`` is empty, ``lock`` is not a
+            Sense (``be479``) lock, or ``lock`` is missing required fields
+            (``device_id``, ``mac_address``, CAT, or SAT).
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        req = link_lock_to_bridge_request(
+            bridge_device_id,
+            device_id=lock.device_id,
+            device_type=lock.device_type,
+            mac_address=lock.mac_address,
+            cat=lock.cat,
+            sat=lock.sat,
+            users=lock.users,
+            fallback_user_id=self._user_id,
+        )
+        resp = await self._transport.send(req)
+        check_command_error(resp, "Failed to link lock to bridge")
+
+    async def unlink_lock_from_bridge(self, bridge_device_id: str, lock: Lock) -> None:
+        """Unlinks a Schlage Sense lock from a Sense WiFi Bridge (``br400``).
+
+        Sends an ``unlinklock`` command to
+        ``POST devices/{bridge_device_id}/commands``. Only Schlage Sense
+        (``be479``) locks are supported; this is for Sense <-> Sense WiFi Bridge
+        unpairing, not Selene dual-door unlinking. Uses the lock owner's user ID
+        from :attr:`~pyschlage.aio.Lock.users`, falling back to the
+        authenticated user's ID when no owner is present. Does not return a
+        refreshed snapshot; call :meth:`get_lock` to observe updated
+        :attr:`~pyschlage.aio.Lock.related_devices`.
+
+        :param bridge_device_id: The device ID of the Sense WiFi Bridge.
+        :type bridge_device_id: str
+        :param lock: The Sense lock to unlink from the bridge.
+        :type lock: pyschlage.aio.Lock
+        :raise ValueError: When ``bridge_device_id`` is empty, ``lock`` is not a
+            Sense (``be479``) lock, or ``lock`` is missing required fields
+            (``device_id`` or ``mac_address``).
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        req = unlink_lock_from_bridge_request(
+            bridge_device_id,
+            device_id=lock.device_id,
+            device_type=lock.device_type,
+            mac_address=lock.mac_address,
+            users=lock.users,
+            fallback_user_id=self._user_id,
+        )
+        resp = await self._transport.send(req)
+        check_command_error(resp, "Failed to unlink lock from bridge")
 
     # -- Logs --------------------------------------------------------------
 

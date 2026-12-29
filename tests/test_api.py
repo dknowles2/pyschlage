@@ -7,6 +7,7 @@ import pytest
 
 from pyschlage import api
 from pyschlage.exceptions import NotAuthorizedError, UnknownError
+from pyschlage.lock import Lock
 
 
 def test_locks(mock_auth: mock.Mock, lock_json: dict[str, Any]) -> None:
@@ -124,3 +125,167 @@ def test_ping_bridge_propagates_not_authorized(mock_auth: mock.Mock) -> None:
     mock_auth.request.side_effect = NotAuthorizedError("denied")
     with pytest.raises(NotAuthorizedError, match="denied"):
         schlage.ping_bridge("__bridge_uuid__")
+
+
+def test_link_lock_to_bridge_uses_owner_user_id(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(return_value={"result": {"status": "ok"}, "error": None})
+    )
+
+    schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+
+    mock_auth.request.assert_called_once_with(
+        "post",
+        "devices/__bridge_uuid__/commands",
+        json={
+            "name": "linklock",
+            "data": {
+                "deviceId": "__ble_uuid__",
+                "devicetypeId": "be479",
+                "physicalId": "EA:10:CA:87:19:F6",
+                "macAddress": "EA:10:CA:87:19:F6",
+                "CAT": "abcdef",
+                "SAT": "ghijkl",
+                "userId": "user-uuid",
+            },
+        },
+    )
+
+
+def test_link_lock_to_bridge_falls_back_to_auth_user_id(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    ble_lock_json["users"] = []
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(json=mock.Mock(return_value="ok"))
+
+    schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+
+    mock_auth.request.assert_called_once_with(
+        "post",
+        "devices/__bridge_uuid__/commands",
+        json={
+            "name": "linklock",
+            "data": {
+                "deviceId": "__ble_uuid__",
+                "devicetypeId": "be479",
+                "physicalId": "EA:10:CA:87:19:F6",
+                "macAddress": "EA:10:CA:87:19:F6",
+                "CAT": "abcdef",
+                "SAT": "ghijkl",
+                "userId": "<user-id>",
+            },
+        },
+    )
+
+
+def test_link_lock_to_bridge_validation_errors(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+
+    with pytest.raises(ValueError, match="bridge_device_id"):
+        schlage.link_lock_to_bridge("   ", lock)
+
+    lock.device_id = "  "
+    with pytest.raises(ValueError, match="device_id"):
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+    lock.device_id = "__ble_uuid__"
+
+    lock.device_type = "be489wifi"
+    with pytest.raises(ValueError, match="Sense"):
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+    lock.device_type = "be479"
+
+    lock.mac_address = "  "
+    with pytest.raises(ValueError, match="mac_address"):
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+    lock.mac_address = "EA:10:CA:87:19:F6"
+
+    lock._cat = ""
+    with pytest.raises(ValueError, match="CAT and SAT"):
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+    lock._cat = "abcdef"
+
+    lock._sat = ""
+    with pytest.raises(ValueError, match="CAT and SAT"):
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+
+
+def test_link_lock_to_bridge_command_error(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(
+            return_value={
+                "result": None,
+                "error": {"statusCode": 409, "message": "Bridge full"},
+            }
+        )
+    )
+
+    with pytest.raises(UnknownError, match="Bridge full") as exc_info:
+        schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+    assert exc_info.value.status_code == 409
+
+
+def test_unlink_lock_from_bridge(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(return_value={"result": {}})
+    )
+
+    schlage.unlink_lock_from_bridge("__bridge_uuid__", lock)
+
+    mock_auth.request.assert_called_once_with(
+        "post",
+        "devices/__bridge_uuid__/commands",
+        json={
+            "name": "unlinklock",
+            "data": {
+                "deviceId": "__ble_uuid__",
+                "devicetypeId": "be479",
+                "physicalId": "EA:10:CA:87:19:F6",
+                "macAddress": "EA:10:CA:87:19:F6",
+                "userId": "user-uuid",
+            },
+        },
+    )
+
+
+def test_unlink_lock_from_bridge_command_error_defaults(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(return_value={"error": {"statusCode": "bad", "message": ""}})
+    )
+
+    with pytest.raises(UnknownError, match="Failed to unlink lock from bridge") as exc:
+        schlage.unlink_lock_from_bridge("__bridge_uuid__", lock)
+    assert exc.value.status_code is None
+
+
+def test_unlink_lock_from_bridge_empty_body_succeeds(
+    mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
+) -> None:
+    schlage = api.Schlage(mock_auth)
+    lock = Lock.from_json(mock_auth, ble_lock_json)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(side_effect=ValueError("No JSON body"))
+    )
+
+    schlage.unlink_lock_from_bridge("__bridge_uuid__", lock)
+    mock_auth.request.assert_called_once()

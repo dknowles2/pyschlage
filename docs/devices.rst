@@ -134,6 +134,12 @@ rejects or ignores it.
      - no
      - yes [6]_
      - no
+   * - Dual-door linked locks
+     - no
+     - no
+     - no
+     - yes [7]_
+     - no
    * - :meth:`~pyschlage.lock.Lock.logs`
      - yes
      - yes
@@ -178,6 +184,11 @@ rejects or ignores it.
    different meaning on Selene locks.
 .. [6] Existing key fob credentials can be read, updated, and deleted over
    the cloud API; enrolling a new key fob requires Bluetooth LE.
+.. [7] Dual-door pairing status and synchronization options can be read via
+   :attr:`~pyschlage.lock.Lock.dual_door` and configured via
+   :meth:`~pyschlage.lock.Lock.set_dual_door_config` (or
+   :meth:`pyschlage.aio.Schlage.set_dual_door_config`); pairing and unpairing
+   two locks requires Bluetooth LE.
 
 If a lock does not report an attribute, the attribute is ``None``. No error
 occurs. ``door_state`` is an example. It has a meaning only on a lock with a
@@ -242,7 +253,9 @@ The service supports some functions that ``pyschlage`` does not have:
 - **Enrolling new credentials** (key fobs and NFC), which requires
   Bluetooth LE enrollment mode; reading, updating, and deleting existing
   credentials over the cloud API is supported.
-- **Linked locks**, the Selene function that pairs two locks on one door.
+- **Dual-door pairing and unpairing**, which requires Bluetooth LE; reading
+  dual-door status and updating linked-lock synchronization options over the
+  cloud API is supported.
 - **Firmware updates**.
 - **Commissioning** a new lock, which needs Bluetooth.
 

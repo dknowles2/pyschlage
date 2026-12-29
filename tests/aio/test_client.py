@@ -1128,3 +1128,120 @@ class TestMaintenance:
         transport.returns(NotAuthorizedError("denied"))
         with pytest.raises(NotAuthorizedError, match="denied"):
             await schlage.ping_bridge("__bridge_uuid__")
+
+
+class TestDualDoorAndBridge:
+    async def test_set_dual_door_config(
+        self,
+        transport: FakeTransport,
+        schlage: Schlage,
+        wifi_lock_json: dict[str, Any],
+    ) -> None:
+        from pyschlage.aio import DualDoorConfig
+
+        lock = Lock.from_json(wifi_lock_json)
+        updated_json = {
+            **wifi_lock_json,
+            "attributes": {
+                **wifi_lock_json["attributes"],
+                "dualDoorComm": {
+                    "pairingStatus": True,
+                    "linkedDevMacAddr": "AA:BB:CC:DD:EE:FF",
+                    "config": 5,
+                },
+            },
+        }
+        transport.returns(updated_json)
+
+        updated = await schlage.set_dual_door_config(
+            lock, unlock_together=True, lock_together=False, deadlock_together=True
+        )
+
+        assert transport.requests == [
+            request.put_lock_attributes(
+                "__wifi_uuid__", {"dualDoorComm": {"config": 5}}
+            )
+        ]
+        assert updated.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+            unlock_together=True,
+            lock_together=False,
+            deadlock_together=True,
+        )
+        assert lock.dual_door is None
+
+    async def test_set_dual_door_config_rejects_non_bool(
+        self,
+        transport: FakeTransport,
+        schlage: Schlage,
+        wifi_lock_json: dict[str, Any],
+    ) -> None:
+        lock = Lock.from_json(wifi_lock_json)
+
+        with pytest.raises(TypeError, match="must be a bool"):
+            await schlage.set_dual_door_config(
+                lock,
+                unlock_together=1,  # type: ignore[arg-type]
+                lock_together=False,
+                deadlock_together=False,
+            )
+        assert transport.requests == []
+
+    async def test_link_lock_to_bridge(
+        self,
+        transport: FakeTransport,
+        schlage: Schlage,
+        ble_lock_json: dict[str, Any],
+    ) -> None:
+        lock = Lock.from_json(ble_lock_json)
+        transport.returns({"result": {"status": "ok"}})
+
+        await schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+
+        assert transport.requests == [
+            request.link_lock(
+                "__bridge_uuid__",
+                device_id="__ble_uuid__",
+                device_type="be479",
+                mac_address="EA:10:CA:87:19:F6",
+                cat="abcdef",
+                sat="ghijkl",
+                user_id="user-uuid",
+            )
+        ]
+
+    async def test_link_lock_to_bridge_error_response(
+        self,
+        transport: FakeTransport,
+        schlage: Schlage,
+        ble_lock_json: dict[str, Any],
+    ) -> None:
+        lock = Lock.from_json(ble_lock_json)
+        transport.returns({"error": {"statusCode": 400, "message": "Invalid bridge"}})
+
+        with pytest.raises(UnknownError, match="Invalid bridge") as exc:
+            await schlage.link_lock_to_bridge("__bridge_uuid__", lock)
+        assert exc.value.status_code == 400
+
+    async def test_unlink_lock_from_bridge(
+        self,
+        transport: FakeTransport,
+        schlage: Schlage,
+        ble_lock_json: dict[str, Any],
+    ) -> None:
+        ble_lock_json["users"] = []
+        lock = Lock.from_json(ble_lock_json)
+        transport.returns({"result": {}})
+
+        await schlage.unlink_lock_from_bridge("__bridge_uuid__", lock)
+
+        assert transport.requests == [
+            request.unlink_lock(
+                "__bridge_uuid__",
+                device_id="__ble_uuid__",
+                device_type="be479",
+                mac_address="EA:10:CA:87:19:F6",
+                user_id=USER_ID,
+            )
+        ]

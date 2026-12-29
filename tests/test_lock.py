@@ -2098,3 +2098,274 @@ class TestMaintenance:
     def test_ping_unauthenticated(self) -> None:
         with pytest.raises(NotAuthenticatedError):
             Lock().ping()
+
+
+class TestRelatedDevicesAndDualDoor:
+    def test_public_exports(self) -> None:
+        import pyschlage
+        import pyschlage.aio
+
+        assert "DualDoorConfig" in pyschlage.__all__
+        assert "RelatedDevice" in pyschlage.__all__
+        assert "DualDoorConfig" in pyschlage.aio.__all__
+        assert "RelatedDevice" in pyschlage.aio.__all__
+        assert pyschlage.DualDoorConfig is pyschlage.aio.DualDoorConfig
+        assert pyschlage.RelatedDevice is pyschlage.aio.RelatedDevice
+
+    def test_related_devices_from_ble_lock(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        from pyschlage.lock import RelatedDevice
+
+        lock = Lock.from_json(mock_auth, ble_lock_json)
+        assert lock.related_devices == [RelatedDevice(device_id="__bridge_uuid__")]
+
+    def test_related_devices_full_and_malformed_skipped(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        from pyschlage.lock import RelatedDevice
+
+        wifi_lock_json["relatedDevices"] = [
+            {
+                "deviceId": "bridge-1",
+                "devicetypeId": "br400",
+                "name": "Hallway Bridge",
+                "physicalId": "11:22:33:44:55:66",
+                "role": "owner",
+            },
+            {
+                "deviceId": "bridge-2",
+                "devicetypeId": 123,
+                "name": None,
+                "physicalId": ["bad"],
+                "role": "",
+            },
+            {"deviceId": ""},
+            {"name": "no-id"},
+            "not-a-dict",
+            123,
+            None,
+        ]
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.related_devices == [
+            RelatedDevice(
+                device_id="bridge-1",
+                device_type="br400",
+                name="Hallway Bridge",
+                physical_id="11:22:33:44:55:66",
+                role="owner",
+            ),
+            RelatedDevice(device_id="bridge-2"),
+        ]
+
+    @pytest.mark.parametrize("raw_related", [None, "not-a-list", 42, {}])
+    def test_related_devices_non_list_defaults_empty(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any], raw_related: Any
+    ) -> None:
+        wifi_lock_json["relatedDevices"] = raw_related
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.related_devices == []
+
+    @pytest.mark.parametrize(
+        ("config", "unlock", "lock_t", "deadlock"),
+        [
+            (0, False, False, False),
+            (1, True, False, False),
+            (2, False, True, False),
+            (3, True, True, False),
+            (4, False, False, True),
+            (5, True, False, True),
+            (6, False, True, True),
+            (7, True, True, True),
+            (15, True, True, True),
+        ],
+    )
+    def test_dual_door_bitmask_parsing_and_serialization(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        config: int,
+        unlock: bool,
+        lock_t: bool,
+        deadlock: bool,
+    ) -> None:
+        from pyschlage.lock import DualDoorConfig
+
+        wifi_lock_json["attributes"]["dualDoorComm"] = {
+            "pairingStatus": True,
+            "linkedDevMacAddr": "AA:BB:CC:DD:EE:FF",
+            "config": config,
+        }
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="AA:BB:CC:DD:EE:FF",
+            unlock_together=unlock,
+            lock_together=lock_t,
+            deadlock_together=deadlock,
+        )
+        assert lock.dual_door.to_bitmask() == (config & 7)
+
+    @pytest.mark.parametrize(
+        ("raw_comm", "expected_paired", "expected_mac", "expected_mask"),
+        [
+            (
+                {"pairingStatus": 1, "linkedDevMacAddr": "", "config": None},
+                True,
+                None,
+                0,
+            ),
+            ({"pairingStatus": 0, "config": 3}, False, None, 3),
+            (
+                {"pairingStatus": None, "linkedDevMacAddr": None, "config": 4},
+                False,
+                None,
+                4,
+            ),
+        ],
+    )
+    def test_dual_door_int_and_partial_fields(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        raw_comm: dict[str, Any],
+        expected_paired: bool,
+        expected_mac: str | None,
+        expected_mask: int,
+    ) -> None:
+        wifi_lock_json["attributes"]["dualDoorComm"] = raw_comm
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.dual_door is not None
+        assert lock.dual_door.paired is expected_paired
+        assert lock.dual_door.linked_device_mac_address == expected_mac
+        assert lock.dual_door.to_bitmask() == expected_mask
+
+    @pytest.mark.parametrize(
+        "bad_comm",
+        [
+            None,
+            "bad",
+            123,
+            [],
+            {},
+            {"unknownKey": 1},
+            {"pairingStatus": "true"},
+            {"pairingStatus": 2},
+            {"pairingStatus": -1},
+            {"linkedDevMacAddr": 12345},
+            {"config": True},
+            {"config": -1},
+            {"config": "7"},
+        ],
+    )
+    def test_dual_door_malformed_returns_none(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any], bad_comm: Any
+    ) -> None:
+        wifi_lock_json["attributes"]["dualDoorComm"] = bad_comm
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.dual_door is None
+
+    def test_dual_door_diagnostics_redaction(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        wifi_lock_json["attributes"]["dualDoorComm"] = {
+            "pairingStatus": True,
+            "linkedDevMacAddr": "AA:BB:CC:DD:EE:FF",
+            "config": 5,
+        }
+        wifi_lock_json["relatedDevices"] = [{"deviceId": "secret-bridge"}]
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        diag = lock.get_diagnostics()
+        assert diag["attributes"]["dualDoorComm"]["pairingStatus"] is True
+        assert diag["attributes"]["dualDoorComm"]["config"] == 5
+        assert diag["attributes"]["dualDoorComm"]["linkedDevMacAddr"] == "<REDACTED>"
+        assert diag["relatedDevices"] == ["<REDACTED>"]
+
+    @pytest.mark.parametrize(
+        ("unlock", "lock_t", "deadlock", "expected_mask"),
+        [
+            (False, False, False, 0),
+            (True, False, False, 1),
+            (False, True, False, 2),
+            (True, True, False, 3),
+            (False, False, True, 4),
+            (True, False, True, 5),
+            (False, True, True, 6),
+            (True, True, True, 7),
+        ],
+    )
+    def test_set_dual_door_config(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        unlock: bool,
+        lock_t: bool,
+        deadlock: bool,
+        expected_mask: int,
+    ) -> None:
+        from pyschlage.lock import DualDoorConfig
+
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        updated_json = {
+            **wifi_lock_json,
+            "attributes": {
+                **wifi_lock_json["attributes"],
+                "dualDoorComm": {
+                    "pairingStatus": True,
+                    "linkedDevMacAddr": "11:22:33:44:55:66",
+                    "config": expected_mask,
+                },
+            },
+        }
+        mock_auth.request.return_value = Mock(json=Mock(return_value=updated_json))
+
+        lock.set_dual_door_config(
+            unlock_together=unlock,
+            lock_together=lock_t,
+            deadlock_together=deadlock,
+        )
+
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={"attributes": {"dualDoorComm": {"config": expected_mask}}},
+        )
+        assert lock.dual_door == DualDoorConfig(
+            paired=True,
+            linked_device_mac_address="11:22:33:44:55:66",
+            unlock_together=unlock,
+            lock_together=lock_t,
+            deadlock_together=deadlock,
+        )
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"unlock_together": 1, "lock_together": False, "deadlock_together": False},
+            {"unlock_together": False, "lock_together": 0, "deadlock_together": False},
+            {
+                "unlock_together": False,
+                "lock_together": False,
+                "deadlock_together": "true",
+            },
+            {
+                "unlock_together": None,
+                "lock_together": False,
+                "deadlock_together": False,
+            },
+        ],
+    )
+    def test_set_dual_door_config_rejects_non_bool(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any], kwargs: dict[str, Any]
+    ) -> None:
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        with pytest.raises(TypeError, match="must be a bool"):
+            lock.set_dual_door_config(**kwargs)
+        mock_auth.request.assert_not_called()
+
+    def test_set_dual_door_config_unauthenticated(self) -> None:
+        lock = Lock(device_id="__wifi_uuid__")
+        with pytest.raises(NotAuthenticatedError):
+            lock.set_dual_door_config(
+                unlock_together=True, lock_together=False, deadlock_together=False
+            )

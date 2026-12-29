@@ -51,6 +51,14 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.lock.DualDoorConfig
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.lock.RelatedDevice
+   :members:
+   :undoc-members:
+
 .. autoclass:: pyschlage.code.AccessCode
    :members:
    :undoc-members:

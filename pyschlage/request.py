@@ -36,11 +36,17 @@ DELETE_ALL_FOBS = "deleteallfobs"
 DELETE_FOB = "deletefob"
 """Command that deletes a key fob credential from a lock."""
 
+LINK_LOCK = "linklock"
+"""Command that links a Sense lock to a Sense WiFi Bridge."""
+
 PING_BRIDGE = "pingbridge"
 """Command that checks whether a Wi-Fi bridge is reachable."""
 
 PING_LOCK = "pinglock"
 """Command that checks whether a WiFi lock is reachable."""
+
+UNLINK_LOCK = "unlinklock"
+"""Command that unlinks a Sense lock from a Sense WiFi Bridge."""
 
 UPDATE_ACCESS_CODE = "updateaccesscode"
 """Command that updates an existing access code."""
@@ -140,6 +146,60 @@ def change_lock_state(
             "CAT": cat,
             "deviceId": device_id,
             "state": lock_state,
+            "userId": user_id,
+        },
+    )
+
+
+def link_lock(
+    bridge_device_id: str,
+    *,
+    device_id: str,
+    device_type: str,
+    mac_address: str,
+    cat: str,
+    sat: str,
+    user_id: str,
+) -> Request:
+    """Returns a request that links a Sense lock to a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    return send_command(
+        bridge_device_id,
+        LINK_LOCK,
+        {
+            "deviceId": device_id,
+            "devicetypeId": device_type,
+            "physicalId": mac_address,
+            "macAddress": mac_address,
+            "CAT": cat,
+            "SAT": sat,
+            "userId": user_id,
+        },
+    )
+
+
+def unlink_lock(
+    bridge_device_id: str,
+    *,
+    device_id: str,
+    device_type: str,
+    mac_address: str,
+    user_id: str,
+) -> Request:
+    """Returns a request that unlinks a Sense lock from a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    return send_command(
+        bridge_device_id,
+        UNLINK_LOCK,
+        {
+            "deviceId": device_id,
+            "devicetypeId": device_type,
+            "physicalId": mac_address,
+            "macAddress": mac_address,
             "userId": user_id,
         },
     )
