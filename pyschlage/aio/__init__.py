@@ -5,6 +5,7 @@ from ..device import AsyncCommandResponse
 from ..firmware import Firmware
 from ..lock import DualDoorConfig, LockSchedule, RelatedDevice
 from .backend import CloudBackend, LockBackend, Setting
+from .bridge import Bridge
 from .client import Schlage, connect
 from .code import AccessCode, NewAccessCode
 from .credential import Credential
@@ -16,6 +17,7 @@ __all__ = (
     "AccessCode",
     "AiohttpTransport",
     "AsyncCommandResponse",
+    "Bridge",
     "CloudBackend",
     "Credential",
     "CredentialType",

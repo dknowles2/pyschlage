@@ -6,6 +6,7 @@ from unittest.mock import Mock, create_autospec
 from pytest import fixture
 
 from pyschlage.auth import Auth
+from pyschlage.bridge import Bridge
 from pyschlage.code import AccessCode
 from pyschlage.credential import Credential
 from pyschlage.device import Device
@@ -323,3 +324,38 @@ def invitation_json() -> dict[str, Any]:
 @fixture
 def invitation(mock_auth: Mock, invitation_json: dict[str, Any]) -> Invitation:
     return Invitation.from_json(mock_auth, invitation_json)
+
+
+@fixture
+def bridge_json(lock_users_json: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "deviceId": "__bridge_uuid__",
+        "devicetypeId": "br400",
+        "name": "Hallway Bridge",
+        "modelName": "BR400",
+        "physicalId": "AA:BB:CC:DD:EE:FF",
+        "serialNumber": "BR400-SN-1",
+        "role": "owner",
+        "created": "2023-01-01T12:00:00Z",
+        "lastUpdated": "2023-01-02T12:00:00Z",
+        "attributes": {
+            "mainFirmwareVersion": "01.02.03",
+            "bleFirmwareVersion": "00.01.02",
+            "manufacturerName": "Schlage",
+        },
+        "users": lock_users_json,
+        "relatedDevices": [
+            {
+                "deviceId": "__ble_uuid__",
+                "devicetypeId": "be479",
+                "name": "BLE Lock",
+                "physicalId": "ea:10:ca:87:19:f6",
+                "role": "owner",
+            }
+        ],
+    }
+
+
+@fixture
+def bridge(mock_auth: Mock, bridge_json: dict[str, Any]) -> Bridge:
+    return Bridge.from_json(mock_auth, bridge_json)

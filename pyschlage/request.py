@@ -61,6 +61,9 @@ UNLINK_LOCK = "unlinklock"
 UPDATE_ACCESS_CODE = "updateaccesscode"
 """Command that updates an existing access code."""
 
+UPDATE_BRIDGE_FIRMWARE = "fwupdatebridge"
+"""Command that triggers a firmware update on a Sense WiFi Bridge."""
+
 UPDATE_FOB = "updatefob"
 """Command that updates an existing key fob credential."""
 
@@ -135,6 +138,54 @@ def get_lock(device_id: str) -> Request:
     :meta private:
     """
     return Request("get", f"devices/{device_id}")
+
+
+def get_bridges() -> Request:
+    """Returns a request that fetches all Sense WiFi Bridges in the account.
+
+    :meta private:
+    """
+    return Request("get", "devices", params={"devicetypeId": "br400"})
+
+
+def get_bridge(device_id: str) -> Request:
+    """Returns a request that fetches a single Sense WiFi Bridge.
+
+    :meta private:
+    """
+    return Request("get", f"devices/{quote(device_id, safe='')}")
+
+
+def put_bridge_name(device_id: str, name: str) -> Request:
+    """Returns a request that renames a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    return Request(
+        "put",
+        f"devices/{quote(device_id, safe='')}",
+        json={"name": name},
+    )
+
+
+def update_bridge_firmware(
+    bridge_device_id: str,
+    *,
+    user_id: str,
+    firmware_url: str,
+) -> Request:
+    """Returns a request that triggers a firmware update on a Sense WiFi Bridge.
+
+    :meta private:
+    """
+    return send_command(
+        bridge_device_id,
+        UPDATE_BRIDGE_FIRMWARE,
+        {
+            "firmwareVersionURL": firmware_url,
+            "userId": user_id,
+        },
+    )
 
 
 def put_lock_attributes(device_id: str, attributes: dict[str, Any]) -> Request:

@@ -94,14 +94,40 @@ def test_users(mock_auth: mock.Mock, lock_users_json: list[dict]) -> None:
     mock_auth.request.assert_called_once_with("get", "users")
 
 
-def test_ping_bridge_reachable(mock_auth: mock.Mock) -> None:
+def test_bridges(mock_auth: mock.Mock, bridge_json: dict[str, Any]) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(return_value=[bridge_json])
+    )
+
+    bridges = schlage.bridges()
+    assert len(bridges) == 1
+    assert bridges[0].device_id == "__bridge_uuid__"
+    assert bridges[0].name == "Hallway Bridge"
+    mock_auth.request.assert_called_once_with(
+        "get", "devices", params={"devicetypeId": "br400"}
+    )
+
+
+def test_ping_bridge_reachable(
+    mock_auth: mock.Mock, bridge_json: dict[str, Any]
+) -> None:
     schlage = api.Schlage(mock_auth)
     assert schlage.ping_bridge("__bridge_uuid__") is True
-    mock_auth.request.assert_called_once_with(
-        "post",
-        "devices/__bridge_uuid__/commands",
-        json={"name": "pingbridge", "data": {}},
-    )
+    bridge = api.Bridge.from_json(mock_auth, bridge_json)
+    assert schlage.ping_bridge(bridge) is True
+    assert mock_auth.request.call_args_list == [
+        mock.call(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={"name": "pingbridge", "data": {}},
+        ),
+        mock.call(
+            "post",
+            "devices/__bridge_uuid__/commands",
+            json={"name": "pingbridge", "data": {}},
+        ),
+    ]
 
 
 def test_ping_bridge_timeout_returns_false(mock_auth: mock.Mock) -> None:

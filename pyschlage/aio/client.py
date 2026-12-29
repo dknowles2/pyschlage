@@ -13,6 +13,12 @@ import aiohttp
 
 from .. import request
 from ..auth import Auth
+from ..bridge import (
+    bridge_owner_user_id,
+    validate_bridge_firmware_url,
+    validate_bridge_id,
+    validate_bridge_name,
+)
 from ..credential import DEFAULT_CREDENTIAL_LIMIT, extract_credential_id
 from ..device import AlarmMode, AsyncCommandResponse
 from ..exceptions import UnknownError
@@ -46,6 +52,7 @@ from ..request import (
 )
 from ..user import User, lock_user_to_json
 from .backend import CloudBackend, LockBackend, Setting
+from .bridge import Bridge
 from .code import AccessCode, NewAccessCode
 from .credential import Credential
 from .invitation import Invitation
@@ -56,6 +63,10 @@ from .transport import _DEFAULT_TIMEOUT, AiohttpTransport, Transport
 
 def _device_id(lock: Lock | str) -> str:
     return lock if isinstance(lock, str) else lock.device_id
+
+
+def _bridge_id(bridge: Bridge | str) -> str:
+    return validate_bridge_id(bridge if isinstance(bridge, str) else bridge.device_id)
 
 
 class Schlage:
@@ -206,6 +217,88 @@ class Schlage:
         """
         resp = await self._transport.send(request.get_users())
         return [User.from_json(user_json) for user_json in resp]
+
+    # -- Bridges -----------------------------------------------------------
+
+    async def get_bridges(self) -> list[Bridge]:
+        """Retrieves all Sense WiFi Bridges (``br400``) associated with this account.
+
+        :rtype: list[pyschlage.aio.Bridge]
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        resp = await self._transport.send(request.get_bridges())
+        return [Bridge.from_json(bridge_json) for bridge_json in resp]
+
+    async def get_bridge(self, bridge: Bridge | str) -> Bridge:
+        """Fetches the current state of a single Sense WiFi Bridge.
+
+        :param bridge: The bridge, or its device ID.
+        :type bridge: pyschlage.aio.Bridge or str
+        :rtype: pyschlage.aio.Bridge
+        :raise ValueError: When the bridge device ID is blank.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        resp = await self._transport.send(request.get_bridge(_bridge_id(bridge)))
+        return Bridge.from_json(resp)
+
+    async def set_bridge_name(self, bridge: Bridge | str, name: str) -> Bridge:
+        """Renames a Sense WiFi Bridge via ``PUT devices/{id}``.
+
+        :param bridge: The bridge snapshot, or its device ID.
+        :type bridge: pyschlage.aio.Bridge or str
+        :param name: The new display name for the bridge (non-blank).
+        :type name: str
+        :rtype: pyschlage.aio.Bridge
+        :raise ValueError: When the bridge device ID or ``name`` is blank.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        target_id = _bridge_id(bridge)
+        normalized_name = validate_bridge_name(name)
+        resp = await self._transport.send(
+            request.put_bridge_name(target_id, normalized_name)
+        )
+        if (
+            isinstance(resp, dict)
+            and isinstance(resp.get("deviceId"), str)
+            and resp["deviceId"].strip()
+        ):
+            return Bridge.from_json(resp)
+        if isinstance(bridge, Bridge):
+            return replace(bridge, name=normalized_name)
+        return await self.get_bridge(target_id)
+
+    async def update_bridge_firmware(
+        self, bridge: Bridge | str, firmware_url: str
+    ) -> None:
+        """Initiates a firmware update on a Sense WiFi Bridge via ``fwupdatebridge``.
+
+        Sends ``POST devices/{id}/commands`` with ``name: "fwupdatebridge"``
+        and ``data: {"firmwareVersionURL": firmware_url, "userId": ...}``.
+
+        :param bridge: The bridge snapshot, or its device ID.
+        :type bridge: pyschlage.aio.Bridge or str
+        :param firmware_url: Download URL from :attr:`Firmware.url
+            <pyschlage.firmware.Firmware.url>`.
+        :type firmware_url: str
+        :raise TypeError: When ``firmware_url`` is not a string.
+        :raise ValueError: When the bridge device ID or ``firmware_url`` is blank.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        target_id = _bridge_id(bridge)
+        normalized_url = validate_bridge_firmware_url(firmware_url)
+        user_id = bridge_owner_user_id(
+            bridge.users if isinstance(bridge, Bridge) else None, self._user_id
+        )
+        resp = await self._transport.send(
+            request.update_bridge_firmware(
+                target_id, user_id=user_id, firmware_url=normalized_url
+            )
+        )
+        check_command_error(resp, "Failed to update bridge firmware")
 
     # -- Sharing and invitations -------------------------------------------
 
@@ -791,20 +884,25 @@ class Schlage:
             raise
         return True
 
-    async def ping_bridge(self, bridge_device_id: str) -> bool:
+    async def ping_bridge(self, bridge_device_id: Bridge | str) -> bool:
         """Pings a Wi-Fi bridge (adapter) to check whether it is reachable.
 
         Sends the ``pingbridge`` command. Returns ``True`` on HTTP 2xx and
         ``False`` on HTTP 504 (Gateway Timeout); other errors propagate.
 
-        :param bridge_device_id: The device ID of the Wi-Fi bridge.
-        :type bridge_device_id: str
+        :param bridge_device_id: The Wi-Fi bridge or its device ID.
+        :type bridge_device_id: pyschlage.aio.Bridge or str
         :rtype: bool
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
         """
+        target_id = (
+            bridge_device_id.device_id
+            if isinstance(bridge_device_id, Bridge)
+            else bridge_device_id
+        )
         try:
-            resp = await self._transport.send(request.ping_bridge(bridge_device_id))
+            resp = await self._transport.send(request.ping_bridge(target_id))
             check_command_error(resp, "Failed to ping bridge")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
@@ -1090,11 +1188,11 @@ class Schlage:
         )
         return resp if isinstance(resp, dict) else {}
 
-    async def get_available_firmware(self, lock: Lock) -> list[Firmware]:
-        """Fetches available firmware releases for a lock from the manifest service.
+    async def get_available_firmware(self, lock: Lock | Bridge) -> list[Firmware]:
+        """Fetches available firmware releases for a lock or bridge from the manifest service.
 
-        :param lock: The lock to look up firmware for.
-        :type lock: pyschlage.aio.Lock
+        :param lock: The lock or bridge to look up firmware for.
+        :type lock: pyschlage.aio.Lock or pyschlage.aio.Bridge
         :rtype: list[pyschlage.firmware.Firmware]
         :raise ValueError: When ``lock.device_type`` is not a recognized device type.
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.

@@ -10,6 +10,7 @@ import aiohttp
 import pytest
 
 from pyschlage import request
+from pyschlage.aio.bridge import Bridge
 from pyschlage.aio.client import Schlage, connect
 from pyschlage.aio.code import AccessCode, NewAccessCode
 from pyschlage.aio.credential import Credential
@@ -1699,6 +1700,160 @@ class TestSharingAndUsers:
             UnknownError, match="Unexpected response accepting invitation"
         ):
             await schlage.accept_invitation("secret-invite-token")
+
+
+class TestBridges:
+    async def test_get_bridges(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        transport.returns([bridge_json])
+        bridges = await schlage.get_bridges()
+        assert len(bridges) == 1
+        assert isinstance(bridges[0], Bridge)
+        assert bridges[0].device_id == "__bridge_uuid__"
+        assert bridges[0].name == "Hallway Bridge"
+        assert transport.requests == [request.get_bridges()]
+
+    async def test_get_bridge(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        snap = Bridge.from_json(bridge_json)
+        transport.returns(bridge_json, bridge_json)
+        b1 = await schlage.get_bridge("__bridge_uuid__")
+        b2 = await schlage.get_bridge(snap)
+        assert b1 == snap
+        assert b2 == snap
+        assert transport.requests == [
+            request.get_bridge("__bridge_uuid__"),
+            request.get_bridge("__bridge_uuid__"),
+        ]
+
+    async def test_set_bridge_name_full_response(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        updated = dict(bridge_json, name="Garage Bridge")
+        transport.returns(updated)
+        result = await schlage.set_bridge_name("__bridge_uuid__", "  Garage Bridge  ")
+        assert result.name == "Garage Bridge"
+        assert transport.requests == [
+            request.put_bridge_name("__bridge_uuid__", "Garage Bridge")
+        ]
+
+    async def test_set_bridge_name_sparse_response_with_snapshot(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        snap = Bridge.from_json(bridge_json)
+        transport.returns({})
+        result = await schlage.set_bridge_name(snap, "Garage Bridge")
+        assert result.name == "Garage Bridge"
+        assert result.device_id == "__bridge_uuid__"
+        assert transport.requests == [
+            request.put_bridge_name("__bridge_uuid__", "Garage Bridge")
+        ]
+
+    async def test_set_bridge_name_sparse_response_with_id_fetches(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        updated = dict(bridge_json, name="Garage Bridge")
+        transport.returns({}, updated)
+        result = await schlage.set_bridge_name("__bridge_uuid__", "Garage Bridge")
+        assert result.name == "Garage Bridge"
+        assert transport.requests == [
+            request.put_bridge_name("__bridge_uuid__", "Garage Bridge"),
+            request.get_bridge("__bridge_uuid__"),
+        ]
+
+    async def test_set_bridge_name_validation(
+        self, schlage: Schlage, transport: FakeTransport
+    ) -> None:
+        with pytest.raises(ValueError, match="bridge_device_id"):
+            await schlage.set_bridge_name("   ", "Garage")
+        with pytest.raises(ValueError, match="name"):
+            await schlage.set_bridge_name("__bridge_uuid__", "   ")
+        assert transport.requests == []
+
+    async def test_update_bridge_firmware(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        snap = Bridge.from_json(bridge_json)
+        transport.returns({"result": {}}, {"result": {}})
+        await schlage.update_bridge_firmware(snap, " https://example.test/br400.bin ")
+        await schlage.update_bridge_firmware(
+            "__bridge_uuid__", "https://example.test/br400.bin"
+        )
+        assert transport.requests == [
+            request.update_bridge_firmware(
+                "__bridge_uuid__",
+                user_id="user-uuid",
+                firmware_url="https://example.test/br400.bin",
+            ),
+            request.update_bridge_firmware(
+                "__bridge_uuid__",
+                user_id="<user-id>",
+                firmware_url="https://example.test/br400.bin",
+            ),
+        ]
+
+    async def test_update_bridge_firmware_command_error(
+        self, schlage: Schlage, transport: FakeTransport
+    ) -> None:
+        transport.returns({"error": {"statusCode": 400, "message": "bad url"}})
+        with pytest.raises(UnknownError, match="bad url"):
+            await schlage.update_bridge_firmware(
+                "__bridge_uuid__", "https://example.test/br400.bin"
+            )
+
+    async def test_ping_bridge_with_snapshot(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        snap = Bridge.from_json(bridge_json)
+        transport.returns({})
+        assert await schlage.ping_bridge(snap) is True
+        assert transport.requests == [request.ping_bridge("__bridge_uuid__")]
+
+    async def test_get_available_firmware_for_bridge(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        bridge_json: dict[str, Any],
+    ) -> None:
+        snap = Bridge.from_json(bridge_json)
+        transport.returns(
+            [
+                {
+                    "version": "01.03.00",
+                    "deviceType": "sensegateway",
+                    "links": [{"rel": "self", "href": "https://example.test/br.bin"}],
+                }
+            ]
+        )
+        releases = await schlage.get_available_firmware(snap)
+        assert len(releases) == 1
+        assert releases[0].version == "01.03.00"
+        assert transport.requests == [
+            request.get_available_firmware("sensegateway", sni=1)
+        ]
 
     async def test_update_lock_user(
         self,
