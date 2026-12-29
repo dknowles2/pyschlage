@@ -2302,17 +2302,17 @@ class TestMaintenance:
             wifi_lock.ping()
         assert exc_info.value.status_code == 500
 
-    def test_ping_ignores_zero_status_empty_message_error(
-        self, mock_auth: Mock, wifi_lock: Lock
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"result": None, "error": {"statusCode": 0, "message": ""}},
+            {"result": {"ok": True}, "error": {"statusCode": 0, "message": "ignored"}},
+        ],
+    )
+    def test_ping_ignores_benign_zero_status_error(
+        self, mock_auth: Mock, wifi_lock: Lock, payload: dict[str, Any]
     ) -> None:
-        mock_auth.request.return_value = Mock(
-            json=Mock(
-                return_value={
-                    "result": None,
-                    "error": {"statusCode": 0, "message": ""},
-                }
-            )
-        )
+        mock_auth.request.return_value = Mock(json=Mock(return_value=payload))
         assert wifi_lock.ping() is True
 
     def test_delete_all_credentials_command_error(
