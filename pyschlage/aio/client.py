@@ -903,6 +903,27 @@ class Schlage:
         )
         await self._delete_notification_if_present(code._notification)
 
+    async def delete_all_access_codes(self, lock: Lock) -> None:
+        """Deletes all access codes from a WiFi lock.
+
+        Only supported on WiFi locks. Non-WiFi (bridged Sense) locks do not
+        support the ``deleteallaccesscodes`` remote command.
+
+        :param lock: The lock whose access codes should be deleted.
+        :type lock: pyschlage.aio.Lock
+        :raise ValueError: When called on a non-WiFi lock.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not lock.is_wifi_lock:
+            raise ValueError(
+                "Deleting all access codes is only supported on WiFi locks."
+            )
+        resp = await self._transport.send(
+            request.delete_all_access_codes(lock.device_id)
+        )
+        check_command_error(resp, "Failed to delete all access codes")
+
     # -- Credentials (key fobs) --------------------------------------------
 
     async def get_credentials(self, lock: Lock) -> list[Credential]:
