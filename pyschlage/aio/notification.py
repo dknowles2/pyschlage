@@ -42,6 +42,14 @@ class Notification:
     filter_value: str | None = None
     """Optional value that limits which events send the notification."""
 
+    sub_type: str | None = None
+    """Optional notification subtype, e.g. ``"moderate"``, ``"limited"``, or ``"early"``
+    for :data:`pyschlage.notification.ON_BATTERY_LIFE_WARNING`.
+    """
+
+    elapsed_time_minutes: int | None = None
+    """Optional delay in minutes for door-position sensor (DPS) alerts."""
+
     created_at: datetime | None = None
     """The UTC time at which the notification was created."""
 
@@ -71,4 +79,6 @@ class Notification:
             notification_type=self.notification_type,
             active=self.active,
             filter_value=self.filter_value,
+            sub_type=self.sub_type,
+            elapsed_time_minutes=self.elapsed_time_minutes,
         )

@@ -6,15 +6,99 @@ from unittest.mock import Mock, call
 import pytest
 
 from pyschlage.exceptions import NotAuthenticatedError, UnknownError
-from pyschlage.notification import ON_UNLOCK_ACTION, Notification
+from pyschlage.notification import (
+    ON_BATTERY_LIFE_WARNING,
+    ON_DOOR_OPENED_LOCK_LOCKED,
+    ON_UNLOCK_ACTION,
+    Notification,
+)
 
 
 def test_from_json(mock_auth: Mock, notification_json: dict[str, Any]):
     notification = Notification.from_json(mock_auth, notification_json)
     assert notification.active
+    assert notification.sub_type is None
+    assert notification.elapsed_time_minutes is None
     assert notification.created_at == datetime(
         2023, 3, 1, 17, 26, 47, 366000, tzinfo=UTC
     )
+
+
+def test_battery_life_warning_round_trip(
+    mock_auth: Mock, notification_json: dict[str, Any]
+) -> None:
+    payload = {
+        **notification_json,
+        "notificationDefinitionId": ON_BATTERY_LIFE_WARNING,
+        "subType": "moderate",
+    }
+    del payload["filterValue"]
+    notification = Notification.from_json(mock_auth, payload)
+    assert notification.notification_type == "batterylifewarning"
+    assert notification.sub_type == "moderate"
+    assert notification.elapsed_time_minutes is None
+    assert notification.to_json() == {
+        "notificationId": "<user-id>___access_code_uuid__",
+        "devicetypeId": None,
+        "notificationDefinitionId": ON_BATTERY_LIFE_WARNING,
+        "active": True,
+        "subType": "moderate",
+    }
+
+
+def test_dps_elapsed_time_minutes_round_trip(
+    mock_auth: Mock, notification_json: dict[str, Any]
+) -> None:
+    payload = {
+        **notification_json,
+        "notificationDefinitionId": ON_DOOR_OPENED_LOCK_LOCKED,
+        "elapsedTimeMinutes": 5,
+    }
+    del payload["filterValue"]
+    notification = Notification.from_json(mock_auth, payload)
+    assert notification.notification_type == ON_DOOR_OPENED_LOCK_LOCKED
+    assert notification.elapsed_time_minutes == 5
+    assert notification.to_json() == {
+        "notificationId": "<user-id>___access_code_uuid__",
+        "devicetypeId": None,
+        "notificationDefinitionId": ON_DOOR_OPENED_LOCK_LOCKED,
+        "active": True,
+        "elapsedTimeMinutes": 5,
+    }
+
+
+@pytest.mark.parametrize(
+    ("raw_elapsed", "want_elapsed"),
+    [
+        (0, 0),
+        (10.0, 10),
+        (True, None),
+        (False, None),
+        (2.5, None),
+        (float("inf"), None),
+        (float("nan"), None),
+        ("5", None),
+        (None, None),
+    ],
+)
+def test_elapsed_time_minutes_type_guards(
+    mock_auth: Mock,
+    notification_json: dict[str, Any],
+    raw_elapsed: Any,
+    want_elapsed: int | None,
+) -> None:
+    payload = {**notification_json, "elapsedTimeMinutes": raw_elapsed}
+    notification = Notification.from_json(mock_auth, payload)
+    assert notification.elapsed_time_minutes == want_elapsed
+
+
+@pytest.mark.parametrize("raw_sub_type", ["", None, 123, True])
+def test_sub_type_invalid_values_become_none(
+    mock_auth: Mock, notification_json: dict[str, Any], raw_sub_type: Any
+) -> None:
+    payload = {**notification_json, "subType": raw_sub_type}
+    notification = Notification.from_json(mock_auth, payload)
+    assert notification.sub_type is None
 
 
 def test_save_unauthenticated() -> None:
