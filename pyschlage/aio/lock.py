@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+import datetime
 from typing import Any, cast
 
 from .. import payload
@@ -195,6 +196,23 @@ class Lock:
 
     dual_door: DualDoorConfig | None = None
     """Dual-door linked-lock configuration reported by Selene locks, or None."""
+
+    timezone: datetime.timezone | None = None
+    """The fixed UTC offset reported by the cloud for the lock, or None.
+
+    Reported by the cloud API in signed quarter-hour increments from UTC
+    (e.g. ``-20`` for UTC-05:00). This is a fixed offset as reported by the
+    cloud and may or may not include daylight saving time. Do not pass this
+    value to :meth:`pyschlage.code.TemporarySchedule.from_aware` or
+    :meth:`~pyschlage.code.TemporarySchedule.to_aware` (or use it for
+    :class:`~pyschlage.lock.LockSchedule`), because the lock's clock follows
+    DST and a fixed offset can be off by an hour part of the year; use a
+    :class:`zoneinfo.ZoneInfo` for the lock's location instead. Returns
+    ``None`` when unavailable, invalid, or for Schlage Sense (``be479``) and
+    bridged locks (locks with non-empty ``relatedDevices``), where the Schlage
+    app discards the cloud value.
+    """
+
     role: str | None = None
     """The authenticated user's role for this lock (e.g. ``"owner"``, ``"admin"``, or ``"guest"``)."""
 

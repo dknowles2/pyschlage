@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, field
+import datetime
 from enum import IntEnum
 from http import HTTPStatus
+import math
 import re
 from typing import Any, TypedDict, TypeVar, cast
 
@@ -84,6 +86,11 @@ _DUAL_DOOR_UNLOCK_TOGETHER = 1 << 0
 _DUAL_DOOR_LOCK_TOGETHER = 1 << 1
 _DUAL_DOOR_DEADLOCK_TOGETHER = 1 << 2
 _DUAL_DOOR_KEYS = ("pairingStatus", "linkedDevMacAddr", "config")
+# Valid IANA UTC offset range in signed quarter-hours (-12:00 to +14:00).
+# Also excludes the Schlage app's NO_TIMEZONE sentinel (-999) and bogus
+# Sense/bridged values such as -60.
+_MIN_TIMEZONE_QUARTER_HOURS = -48
+_MAX_TIMEZONE_QUARTER_HOURS = 56
 _ACCESS_CODE_LIMIT_BY_DEVICE_TYPE: dict[DeviceType, int] = {
     DeviceType.ENCODE: 100,
     DeviceType.ENCODE_PLUS: 100,
@@ -537,6 +544,7 @@ class LockFields(TypedDict):
     supported_features: SupportedFeatures
     related_devices: list[RelatedDevice]
     dual_door: DualDoorConfig | None
+    timezone: datetime.timezone | None
     role: str | None
     users: dict[str, User]
     _cat: str
@@ -621,6 +629,37 @@ def _parse_dual_door(raw: Any) -> DualDoorConfig | None:
         return DualDoorConfig.from_json(raw)
     except (ValueError, TypeError):
         return None
+
+
+def _parse_timezone(
+    raw: Any,
+    *,
+    device_type: str,
+    has_related_devices: bool,
+) -> datetime.timezone | None:
+    """Parses ``attributes.timezone`` (signed quarter-hours from UTC).
+
+    Returns ``None`` for Schlage Sense (``be479``) locks and bridged locks
+    (locks with ``relatedDevices``), matching ``SenseRemoteDeviceService`` in
+    the Schlage Home app, which overwrites ``attributes.timezone`` with
+    ``NO_TIMEZONE`` (``-999``) for those devices. Also returns ``None`` for
+    missing, non-integer, boolean, non-finite, or out-of-range values.
+    """
+    if device_type.startswith(DeviceType.SENSE) or has_related_devices:
+        return None
+    if type(raw) is int:
+        quarter_hours = raw
+    elif type(raw) is float:
+        if not math.isfinite(raw) or not raw.is_integer():
+            return None
+        quarter_hours = int(raw)
+    else:
+        return None
+    if not (
+        _MIN_TIMEZONE_QUARTER_HOURS <= quarter_hours <= _MAX_TIMEZONE_QUARTER_HOURS
+    ):
+        return None
+    return datetime.timezone(datetime.timedelta(minutes=15 * quarter_hours))
 
 
 def dual_door_config_to_bitmask(
@@ -886,11 +925,22 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         else None
     )
 
+    device_type = json["devicetypeId"]
+    raw_related_devices = json.get("relatedDevices")
+    related_devices = _parse_related_devices(raw_related_devices)
+    lock_timezone = _parse_timezone(
+        attributes.get("timezone"),
+        device_type=device_type,
+        has_related_devices=(
+            isinstance(raw_related_devices, list) and len(raw_related_devices) > 0
+        ),
+    )
+
     return {
         "device_id": json["deviceId"],
         "name": json["name"],
         "model_name": json.get("modelName", ""),
-        "device_type": json["devicetypeId"],
+        "device_type": device_type,
         "connected": json.get("connected", False),
         "battery_level": attributes.get("batteryLevel"),
         "battery_voltage": (attributes.get("diagnostics") or {}).get("noLoadVoltage"),
@@ -920,8 +970,9 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "schedules": _parse_schedules(attributes.get("scheduleParams")),
         "max_schedules": _parse_max_schedules(attributes.get("maxSchedule")),
         "supported_features": supported_features,
-        "related_devices": _parse_related_devices(json.get("relatedDevices")),
+        "related_devices": related_devices,
         "dual_door": _parse_dual_door(attributes.get("dualDoorComm")),
+        "timezone": lock_timezone,
         "role": role,
         "_cat": json.get("CAT", ""),
         # The app reads the BLE session tokens from the attributes map. The
@@ -1217,6 +1268,23 @@ class Lock(Device):
 
     dual_door: DualDoorConfig | None = None
     """Dual-door linked-lock configuration reported by Selene locks, or None."""
+
+    timezone: datetime.timezone | None = None
+    """The fixed UTC offset reported by the cloud for the lock, or None.
+
+    Reported by the cloud API in signed quarter-hour increments from UTC
+    (e.g. ``-20`` for UTC-05:00). This is a fixed offset as reported by the
+    cloud and may or may not include daylight saving time. Do not pass this
+    value to :meth:`pyschlage.code.TemporarySchedule.from_aware` or
+    :meth:`~pyschlage.code.TemporarySchedule.to_aware` (or use it for
+    :class:`LockSchedule`), because the lock's clock follows DST and a fixed
+    offset can be off by an hour part of the year; use a
+    :class:`zoneinfo.ZoneInfo` for the lock's location instead. Returns
+    ``None`` when unavailable, invalid, or for Schlage Sense (``be479``) and
+    bridged locks (locks with non-empty ``relatedDevices``), where the Schlage
+    app discards the cloud value.
+    """
+
     role: str | None = None
     """The authenticated user's role for this lock (e.g. ``"owner"``, ``"admin"``, or ``"guest"``)."""
 

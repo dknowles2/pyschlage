@@ -1,7 +1,7 @@
 """Tests for the immutable snapshot models."""
 
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -30,6 +30,7 @@ class TestLock:
         assert lock.beeper_enabled
         assert lock.lock_and_leave_enabled
         assert lock.mac_address == "AA:BB:CC:00:11:22"
+        assert lock.timezone == timezone(timedelta(hours=-5))
         assert lock.cat == "01234"
         assert lock.sat == "98765"
         assert "01234" not in repr(lock)
@@ -101,6 +102,50 @@ class TestLock:
         assert lock.is_jammed is None
         assert lock.battery_level is None
         assert lock.firmware_version is None
+        assert lock.timezone is None
+
+    @pytest.mark.parametrize(
+        ("raw_tz", "want_tz"),
+        [
+            (0, UTC),
+            (-20, timezone(timedelta(hours=-5))),
+            (-20.0, timezone(timedelta(hours=-5))),
+            (22, timezone(timedelta(hours=5, minutes=30))),
+            (23, timezone(timedelta(hours=5, minutes=45))),
+            (-999, None),
+            (-60, None),
+            (-20.5, None),
+            (True, None),
+        ],
+    )
+    def test_timezone(
+        self,
+        wifi_lock_json: dict[str, Any],
+        raw_tz: Any,
+        want_tz: timezone | None,
+    ) -> None:
+        wifi_lock_json["attributes"]["timezone"] = raw_tz
+        assert Lock.from_json(wifi_lock_json).timezone == want_tz
+
+    def test_timezone_suppressed_for_sense_and_bridged(
+        self,
+        wifi_lock_json: dict[str, Any],
+        ble_lock_json: dict[str, Any],
+    ) -> None:
+        assert Lock.from_json(ble_lock_json).timezone is None
+
+        ble_lock_json["relatedDevices"] = []
+        ble_lock_json["attributes"]["timezone"] = -20
+        assert Lock.from_json(ble_lock_json).timezone is None
+
+        wifi_lock_json["relatedDevices"] = [{"deviceId": "__bridge_uuid__"}]
+        wifi_lock_json["attributes"]["timezone"] = -20
+        assert Lock.from_json(wifi_lock_json).timezone is None
+
+        wifi_lock_json["relatedDevices"] = [{}]
+        lock = Lock.from_json(wifi_lock_json)
+        assert lock.related_devices == []
+        assert lock.timezone is None
 
     def test_get_diagnostics(self, wifi_lock_json: dict[str, Any]) -> None:
         diagnostics = Lock.from_json(wifi_lock_json).get_diagnostics()

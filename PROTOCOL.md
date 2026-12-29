@@ -330,7 +330,7 @@ These are the `attributes` keys that the app reads, and the
 | `scheduleParams` | array | `schedules` |
 | `serialNumber` | str | `serial_number` |
 | `supportedFeatures` | object | `supported_features` |
-| `timezone` | double (offset, unit not known) | — |
+| `timezone` | int/double (signed quarter-hours from UTC) | `timezone` |
 | `wifiFirmwareVersion` | str | `wifi_firmware_version` |
 | `M` | bool | — (app calls it `reachable`) |
 | `L` | long | — (app calls it `time`) |
@@ -366,16 +366,31 @@ about 1.33 V for each cell). `battery_voltage` gives `noLoadVoltage`, which
 the lock measures when the motor is stopped. `batteryLevel` is not reliable
 with NiMH cells, so the voltage is useful.
 
-We do not know the unit of `timezone`, so `Lock` does not give it. We saw
-the values `-16` and `-20` on Encode locks and `-60` on a Sense. Quarter-hour
-offsets agree with the first two values (-4 h, -5 h), but not with the third
-(-15 h). The app gives the value to the schedule parser:
-`AccessCodeCborParser.parse` gives it to `Schedule.parseScheduleData`, which
-stores it on the schedule as `mTimezone`. Then the app does not use it.
-`Schedule.getBytes()` leaves it out, and the app uses that method to compare
-and write back a schedule. `getTimezone()` has no callers. Thus, the app
-shows that the value is an offset for the clock hours of a schedule, but the
-app never applies it.
+`attributes.timezone` (declared as `Double` on `SenseDeviceAttributes`) is a
+signed **quarter-hour** offset from UTC (`offset_seconds = value * 900`, i.e.,
+`timedelta(minutes=15 * value)`), per `TimeUtility.getSecondsFromOffset` /
+`TimeUtility.getOffsetFromSeconds`. For example, `-20` is UTC-05:00 and `-16`
+is UTC-04:00. During BLE commissioning (`BleCommission`), the app computes
+`TimeUtility.getTimeZoneOffset(TimeZone.getDefault())` from the phone's raw
+(standard-time) offset and writes it via lock config group attribute `20`
+(`SET_TIMEZONE`) alongside DST transition times; BLE reads use attribute `21`
+(`REQUEST_TIME_ZONE`). The cloud value is a fixed offset that may or may not
+include DST (e.g. a live `be489wifi` reported `-16` = UTC-04:00, which could
+be EDT or AST). Because
+the lock's clock follows DST, `Lock.timezone` must not be passed to
+`TemporarySchedule.from_aware()` / `to_aware()` or used for `LockSchedule`;
+use a `zoneinfo.ZoneInfo` for the lock's location instead.
+`TimeUtility.NO_TIMEZONE = -999` is the app's sentinel for "no timezone". In
+`SenseRemoteDeviceService`, the app explicitly overwrites `attributes.timezone`
+with `-999` for Sense (`be479`) locks or any lock with non-empty
+`relatedDevices` (bridged via `br400`), so the app treats the cloud value as
+unreliable for these devices; the meaning of values such as `-60` is still
+unknown. `pyschlage` mirrors this by returning `None` for `be479` and bridged
+locks, as well as for `-999` or values outside the valid UTC offset range
+`-48..56` (`-12:00` to `+14:00`). Note that `AccessCodeCborParser.parse` also
+passes `attributes.timezone` to `Schedule.parseScheduleData` (stored as
+`mTimezone`), though `Schedule.getBytes()` omits it and `getTimezone()` has no
+callers.
 
 Writes use `PUT devices/{id}` with `{"attributes": {...}}`. The response is
 the full updated device. `pyschlage.lock.Lock._put_attributes` works in this
@@ -2022,7 +2037,7 @@ minus 1:
 | 11 | 10 | alarm sensitivity |
 | 13 | 12 | lock-and-leave enabled |
 | 15 | — | access code length |
-| 21 | 20 | timezone |
+| 21 | 20 | timezone (signed quarter-hours from UTC) |
 | 27 | 23 / 26 | operating mode (`23` usually, `26` to enable simultaneous mode, `27` on Sense Pro) |
 | — | 28 | max user codes query |
 
