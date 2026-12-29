@@ -137,9 +137,14 @@ Users
 
 The :meth:`Schlage.users() <pyschlage.Schlage.users>` method and the
 :attr:`Lock.users <pyschlage.lock.Lock.users>` attribute return
-:class:`User <pyschlage.user.User>` objects.
+:class:`User <pyschlage.user.User>` objects. Lock sharing invitations are
+represented by :class:`Invitation <pyschlage.invitation.Invitation>` objects.
 
 .. autoclass:: pyschlage.user.User
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.invitation.Invitation
    :members:
    :undoc-members:
 
@@ -185,6 +190,10 @@ is easy to find if something changed.
    :undoc-members:
 
 .. autoclass:: pyschlage.aio.Credential
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.aio.Invitation
    :members:
    :undoc-members:
 

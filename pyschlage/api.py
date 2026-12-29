@@ -11,6 +11,7 @@ from . import request
 from .auth import Auth
 from .common import send
 from .exceptions import UnknownError
+from .invitation import Invitation
 from .lock import (
     Lock,
     check_command_error,
@@ -164,3 +165,35 @@ class Schlage:
         check_command_error(
             _response_json_or_none(resp), "Failed to unlink lock from bridge"
         )
+
+    def invitations(self, device_id: str | None = None) -> list[Invitation]:
+        """Retrieves sharing invitations for this account.
+
+        Calls ``GET invitations/`` (matching the Schlage mobile app). When
+        ``device_id`` is provided, filters the returned invitations to that
+        lock.
+
+        :param device_id: Optional lock device ID to filter invitations by.
+        :type device_id: str | None
+        :rtype: list[pyschlage.invitation.Invitation]
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        response = send(self._auth, request.get_invitations())
+        invitations = [Invitation.from_json(self._auth, i) for i in response.json()]
+        if device_id is not None:
+            return [inv for inv in invitations if inv.device_id == device_id]
+        return invitations
+
+    def delete_invitation(self, invite_id: str) -> None:
+        """Revokes and deletes an invitation by its ID.
+
+        :param invite_id: Unique identifier of the invitation to revoke.
+        :type invite_id: str
+        :raise ValueError: When ``invite_id`` is blank.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not isinstance(invite_id, str) or not invite_id.strip():
+            raise ValueError("invite_id must be a non-empty string")
+        send(self._auth, request.delete_invitation(invite_id.strip()))

@@ -204,3 +204,30 @@ class TestBridgeLinkCommands:
                 },
             },
         )
+
+
+class TestSharingAndUsers:
+    def test_get_invitations(self) -> None:
+        assert request.get_invitations() == request.Request("get", "invitations/")
+
+    def test_create_invitation(self) -> None:
+        body = {"name": "Alice", "deviceId": "dev-1", "accessLevel": "guest"}
+        assert request.create_invitation(body) == request.Request(
+            "post", "invitations/", json=body
+        )
+
+    def test_delete_invitation_url_encoded(self) -> None:
+        assert request.delete_invitation("inv/1") == request.Request(
+            "delete", "invitations/inv%2F1"
+        )
+
+    def test_update_lock_user_url_encoded(self) -> None:
+        body = {"identityId": "usr/1", "role": "admin", "friendlyName": "", "email": ""}
+        assert request.update_lock_user("dev/1", "usr/1", body) == request.Request(
+            "put", "devices/dev%2F1/users/usr%2F1", json=body
+        )
+
+    def test_remove_lock_user_url_encoded(self) -> None:
+        assert request.remove_lock_user("dev/1", "usr/1") == request.Request(
+            "delete", "devices/dev%2F1/users/usr%2F1"
+        )

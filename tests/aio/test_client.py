@@ -12,6 +12,7 @@ from pyschlage import request
 from pyschlage.aio.client import Schlage, connect
 from pyschlage.aio.code import AccessCode, NewAccessCode
 from pyschlage.aio.credential import Credential
+from pyschlage.aio.invitation import Invitation
 from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.device import AlarmMode
@@ -1387,4 +1388,244 @@ class TestAsyncCommandsAndFirmware:
                 "https://example.test/fw.bin",
                 delay_update=1,  # type: ignore[arg-type]
             )
+        assert transport.requests == []
+
+
+class TestSharingAndUsers:
+    def test_lock_role_snapshot(self, wifi_lock_snapshot: Lock) -> None:
+        assert wifi_lock_snapshot.role == "owner"
+
+    async def test_get_invitations(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        invitation_json: dict[str, Any],
+    ) -> None:
+        other = dict(invitation_json, inviteId="invite-other", deviceId="__other__")
+        transport.returns(
+            [invitation_json, other],
+            [invitation_json, other],
+            [invitation_json, other],
+        )
+
+        all_invites = await schlage.get_invitations()
+        assert len(all_invites) == 2
+
+        by_str = await schlage.get_invitations(device_id="__wifi_uuid__")
+        assert len(by_str) == 1
+        assert by_str[0].invite_id == "invite-uuid-1"
+
+        by_lock = await schlage.get_invitations(wifi_lock_snapshot)
+        assert len(by_lock) == 1
+        assert by_lock[0].invite_id == "invite-uuid-1"
+
+        assert transport.requests == [
+            request.get_invitations(),
+            request.get_invitations(),
+            request.get_invitations(),
+        ]
+
+    async def test_create_invitation(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        invitation_json: dict[str, Any],
+    ) -> None:
+        transport.returns(invitation_json, invitation_json)
+
+        inv1 = await schlage.create_invitation(wifi_lock_snapshot, "Alice")
+        inv2 = await schlage.create_invitation(
+            "__wifi_uuid__", "Alice", access_level="ADMIN"
+        )
+        assert inv1.invite_id == "invite-uuid-1"
+        assert inv2.invite_id == "invite-uuid-1"
+        assert transport.requests == [
+            request.create_invitation(
+                {
+                    "name": "Alice",
+                    "inviteId": "",
+                    "token": "",
+                    "deviceId": "__wifi_uuid__",
+                    "accessLevel": "guest",
+                    "state": "",
+                    "expiresAt": "",
+                    "created": "",
+                    "lastUpdated": "",
+                }
+            ),
+            request.create_invitation(
+                {
+                    "name": "Alice",
+                    "inviteId": "",
+                    "token": "",
+                    "deviceId": "__wifi_uuid__",
+                    "accessLevel": "admin",
+                    "state": "",
+                    "expiresAt": "",
+                    "created": "",
+                    "lastUpdated": "",
+                }
+            ),
+        ]
+
+    async def test_delete_invitation(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        invitation_json: dict[str, Any],
+    ) -> None:
+        inv = Invitation.from_json(invitation_json)
+        await schlage.delete_invitation("invite-uuid-1")
+        await schlage.delete_invitation(inv)
+        assert transport.requests == [
+            request.delete_invitation("invite-uuid-1"),
+            request.delete_invitation("invite-uuid-1"),
+        ]
+
+    @pytest.mark.parametrize("bad", ["", "   ", Invitation(invite_id=None)])
+    async def test_delete_invitation_invalid(
+        self, schlage: Schlage, transport: FakeTransport, bad: Any
+    ) -> None:
+        with pytest.raises(ValueError, match="invite_id"):
+            await schlage.delete_invitation(bad)
+        assert transport.requests == []
+
+    async def test_update_lock_user(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        resp_json = {
+            "identityId": "foo-bar-uuid",
+            "role": "admin",
+            "friendlyName": "Foo Bar",
+            "email": "foo@bar.xyz",
+        }
+        transport.returns(resp_json, resp_json)
+
+        updated1 = await schlage.update_lock_user(
+            wifi_lock_snapshot, " foo-bar-uuid ", "admin"
+        )
+        updated2 = await schlage.update_lock_user(
+            "__wifi_uuid__",
+            "foo-bar-uuid",
+            "guest",
+            name="Override",
+            email="override@example.com",
+        )
+        assert updated1.role == "admin"
+        assert updated2.user_id == "foo-bar-uuid"
+        assert transport.requests == [
+            request.update_lock_user(
+                "__wifi_uuid__",
+                "foo-bar-uuid",
+                {
+                    "identityId": "foo-bar-uuid",
+                    "role": "admin",
+                    "friendlyName": "Foo Bar",
+                    "email": "foo@bar.xyz",
+                },
+            ),
+            request.update_lock_user(
+                "__wifi_uuid__",
+                "foo-bar-uuid",
+                {
+                    "identityId": "foo-bar-uuid",
+                    "role": "guest",
+                    "friendlyName": "Override",
+                    "email": "override@example.com",
+                },
+            ),
+        ]
+
+    @pytest.mark.parametrize(
+        ("device_id", "user_id", "role"),
+        [
+            ("", "foo-bar-uuid", "admin"),
+            ("   ", "foo-bar-uuid", "admin"),
+            ("__wifi_uuid__", "", "admin"),
+            ("__wifi_uuid__", ["foo-bar-uuid"], "admin"),
+            ("__wifi_uuid__", "foo-bar-uuid", "owner"),
+        ],
+    )
+    async def test_update_lock_user_invalid(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        device_id: str,
+        user_id: str,
+        role: str,
+    ) -> None:
+        with pytest.raises(ValueError):
+            await schlage.update_lock_user(device_id, user_id, role)
+        assert transport.requests == []
+
+    async def test_update_lock_user_non_dict_response_falls_back(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(None)
+        updated = await schlage.update_lock_user(
+            wifi_lock_snapshot, "foo-bar-uuid", "admin"
+        )
+        assert updated.user_id == "foo-bar-uuid"
+        assert updated.role == "admin"
+        assert updated.name == "Foo Bar"
+
+    async def test_update_lock_user_rejects_owner_target(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="owner"):
+            await schlage.update_lock_user(wifi_lock_snapshot, "user-uuid", "guest")
+        assert transport.requests == []
+
+    async def test_remove_lock_user(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.remove_lock_user(wifi_lock_snapshot, "foo-bar-uuid")
+        await schlage.remove_lock_user("__other__", "user-2")
+        assert transport.requests == [
+            request.remove_lock_user("__wifi_uuid__", "foo-bar-uuid"),
+            request.remove_lock_user("__other__", "user-2"),
+        ]
+
+    async def test_remove_lock_user_rejects_owner_target(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="owner"):
+            await schlage.remove_lock_user(wifi_lock_snapshot, "user-uuid")
+        assert transport.requests == []
+
+    @pytest.mark.parametrize(
+        ("device_id", "user_id"),
+        [
+            ("", "foo-bar-uuid"),
+            ("   ", "foo-bar-uuid"),
+            ("__wifi_uuid__", ""),
+            ("__wifi_uuid__", "   "),
+        ],
+    )
+    async def test_remove_lock_user_invalid(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        device_id: str,
+        user_id: str,
+    ) -> None:
+        with pytest.raises(ValueError):
+            await schlage.remove_lock_user(device_id, user_id)
         assert transport.requests == []

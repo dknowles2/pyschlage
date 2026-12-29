@@ -41,10 +41,11 @@ from .firmware import (
     parse_firmware_manifest,
     validate_firmware_update_args,
 )
+from .invitation import Invitation, invitation_to_json
 from .log import KEYPAD_DISABLED_INVALID_CODE, LockLog
 from .notification import ON_UNLOCK_ACTION, Notification
 from .request import DELETE_ALL_FOBS
-from .user import User
+from .user import User, lock_user_to_json
 
 _ENCODE_AUTO_LOCK_TIMES = (0, 15, 30, 60, 120, 240, 360, 600)
 _AUTO_LOCK_TIMES_BY_DEVICE_TYPE: dict[DeviceType, tuple[int, ...]] = {
@@ -536,6 +537,7 @@ class LockFields(TypedDict):
     supported_features: SupportedFeatures
     related_devices: list[RelatedDevice]
     dual_door: DualDoorConfig | None
+    role: str | None
     users: dict[str, User]
     _cat: str
     _sat: str
@@ -864,7 +866,8 @@ def lock_fields(json: payload.LockJson) -> LockFields:
     users: dict[str, User] = {}
     for user_json in json.get("users", []):
         user = User.from_json(user_json)
-        users[user.user_id] = user
+        if user.user_id:
+            users[user.user_id] = user
 
     supported_features = SupportedFeatures.from_json(
         attributes.get("supportedFeatures") or {}
@@ -873,6 +876,13 @@ def lock_fields(json: payload.LockJson) -> LockFields:
     access_code_length = (
         raw_access_code_length
         if type(raw_access_code_length) is int and raw_access_code_length > 0
+        else None
+    )
+
+    raw_role = json.get("role")
+    role = (
+        raw_role.strip().lower()
+        if isinstance(raw_role, str) and raw_role.strip()
         else None
     )
 
@@ -912,6 +922,7 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "supported_features": supported_features,
         "related_devices": _parse_related_devices(json.get("relatedDevices")),
         "dual_door": _parse_dual_door(attributes.get("dualDoorComm")),
+        "role": role,
         "_cat": json.get("CAT", ""),
         # The app reads the BLE session tokens from the attributes map. The
         # same document also has them at the top level. Use the attributes
@@ -1206,6 +1217,8 @@ class Lock(Device):
 
     dual_door: DualDoorConfig | None = None
     """Dual-door linked-lock configuration reported by Selene locks, or None."""
+    role: str | None = None
+    """The authenticated user's role for this lock (e.g. ``"owner"``, ``"admin"``, or ``"guest"``)."""
 
     users: dict[str, User] = field(default_factory=dict)
     """Users with access to this lock, keyed by their ID."""
@@ -1785,3 +1798,141 @@ class Lock(Device):
             deadlock_together=deadlock_together,
         )
         self._put_attributes({"dualDoorComm": {"config": bitmask}})
+
+    def invitations(self) -> list[Invitation]:
+        """Fetches pending and accepted sharing invitations for this lock.
+
+        Calls ``GET invitations/`` and filters client-side by :attr:`device_id`,
+        matching the Schlage mobile app.
+
+        :rtype: list[pyschlage.invitation.Invitation]
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        resp = send(self._auth, request.get_invitations())
+        return [
+            inv
+            for inv_json in resp.json()
+            if (inv := Invitation.from_json(self._auth, inv_json)).device_id
+            == self.device_id
+        ]
+
+    def invite_user(self, name: str, access_level: str = "guest") -> Invitation:
+        """Creates a sharing invitation for this lock.
+
+        :param name: Display name for the invitee (non-blank).
+        :type name: str
+        :param access_level: Access level to grant (``"admin"`` or ``"guest"``,
+            case-insensitive). Defaults to ``"guest"``.
+        :type access_level: str
+        :rtype: pyschlage.invitation.Invitation
+        :raise ValueError: When ``name`` is blank or ``access_level`` is not
+            ``"admin"`` or ``"guest"``.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        body = invitation_to_json(
+            name=name, device_id=self.device_id, access_level=access_level
+        )
+        resp = send(self._auth, request.create_invitation(body))
+        return Invitation.from_json(self._auth, resp.json())
+
+    def update_user_role(
+        self,
+        user_id: str,
+        role: str,
+        *,
+        name: str | None = None,
+        email: str | None = None,
+    ) -> User:
+        """Updates a user's role on this lock.
+
+        The cloud ``PUT`` body carries ``friendlyName`` and ``email`` alongside
+        ``role``. If the user is not present in :attr:`users` and ``name`` /
+        ``email`` are omitted, empty strings are sent, which may overwrite
+        stored user metadata on the server. Refresh the lock first or pass
+        ``name`` and ``email`` explicitly.
+
+        :param user_id: Unique identifier of the user to update.
+        :type user_id: str
+        :param role: New role for the user (``"admin"`` or ``"guest"``,
+            case-insensitive). ``"owner"`` is not permitted.
+        :type role: str
+        :param name: Optional friendly name to send in the request body. When
+            omitted, falls back to the cached user's name in :attr:`users`.
+        :type name: str | None
+        :param email: Optional email to send in the request body. When omitted,
+            falls back to the cached user's email in :attr:`users`.
+        :type email: str | None
+        :rtype: pyschlage.user.User
+        :raise ValueError: When ``user_id`` is blank, ``role`` is not
+            ``"admin"`` or ``"guest"``, or the cached target user is the lock
+            owner.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        normalized_user_id = user_id.strip()
+        existing = self.users.get(normalized_user_id)
+        if existing is not None and (existing.role or "").strip().lower() == "owner":
+            raise ValueError("Cannot update the role of the lock owner.")
+        resolved_name = (
+            name if name is not None else (existing.name if existing else None)
+        )
+        resolved_email = (
+            email if email is not None else (existing.email if existing else "")
+        )
+        body = lock_user_to_json(
+            user_id=normalized_user_id,
+            role=role,
+            name=resolved_name,
+            email=resolved_email,
+        )
+        resp = send(
+            self._auth,
+            request.update_lock_user(self.device_id, normalized_user_id, body),
+        )
+        try:
+            resp_json = resp.json()
+        except ValueError:
+            resp_json = None
+        updated = User.from_json(resp_json if isinstance(resp_json, dict) else body)
+        key = updated.user_id or normalized_user_id
+        self.users[key] = updated
+        return updated
+
+    def remove_user(self, user_id: str) -> None:
+        """Removes a user's access from this lock.
+
+        :param user_id: Unique identifier of the user to remove.
+        :type user_id: str
+        :raise ValueError: When ``user_id`` is blank or the cached target user
+            is the lock owner.
+        :raise pyschlage.exceptions.NotAuthenticatedError: When the user is not
+            authenticated.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        if not self._auth:
+            raise NotAuthenticatedError
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        normalized_id = user_id.strip()
+        existing = self.users.get(normalized_id)
+        if existing is not None and (existing.role or "").strip().lower() == "owner":
+            raise ValueError("Cannot remove the lock owner.")
+        send(self._auth, request.remove_lock_user(self.device_id, normalized_id))
+        self.users.pop(normalized_id, None)

@@ -2369,3 +2369,209 @@ class TestRelatedDevicesAndDualDoor:
             lock.set_dual_door_config(
                 unlock_together=True, lock_together=False, deadlock_together=False
             )
+
+
+class TestSharingAndUsers:
+    def test_lock_role_from_json(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        assert Lock.from_json(mock_auth, wifi_lock_json).role == "owner"
+
+        admin_json = deepcopy(wifi_lock_json)
+        admin_json["role"] = " ADMIN "
+        assert Lock.from_json(mock_auth, admin_json).role == "admin"
+
+        no_role_json = deepcopy(wifi_lock_json)
+        no_role_json.pop("role")
+        assert Lock.from_json(mock_auth, no_role_json).role is None
+
+        empty_role_json = deepcopy(wifi_lock_json)
+        empty_role_json["role"] = ""
+        assert Lock.from_json(mock_auth, empty_role_json).role is None
+
+    def test_invitations(
+        self,
+        mock_auth: Mock,
+        wifi_lock: Lock,
+        invitation_json: dict[str, Any],
+    ) -> None:
+        other = dict(invitation_json, inviteId="invite-other", deviceId="__other__")
+        mock_auth.request.return_value = Mock(
+            json=Mock(return_value=[invitation_json, other])
+        )
+        invites = wifi_lock.invitations()
+        assert len(invites) == 1
+        assert invites[0].invite_id == "invite-uuid-1"
+        assert invites[0].device_id == "__wifi_uuid__"
+        mock_auth.request.assert_called_once_with("get", "invitations/")
+
+    def test_invitations_unauthenticated(self, wifi_lock: Lock) -> None:
+        wifi_lock._auth = None
+        with pytest.raises(NotAuthenticatedError):
+            wifi_lock.invitations()
+
+    def test_invite_user(
+        self,
+        mock_auth: Mock,
+        wifi_lock: Lock,
+        invitation_json: dict[str, Any],
+    ) -> None:
+        mock_auth.request.return_value = Mock(json=Mock(return_value=invitation_json))
+        inv = wifi_lock.invite_user("Alice", access_level="Guest")
+        assert inv.invite_id == "invite-uuid-1"
+        assert inv.access_level == "guest"
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "invitations/",
+            json={
+                "name": "Alice",
+                "inviteId": "",
+                "token": "",
+                "deviceId": "__wifi_uuid__",
+                "accessLevel": "guest",
+                "state": "",
+                "expiresAt": "",
+                "created": "",
+                "lastUpdated": "",
+            },
+        )
+
+    def test_invite_user_unauthenticated(self, wifi_lock: Lock) -> None:
+        wifi_lock._auth = None
+        with pytest.raises(NotAuthenticatedError):
+            wifi_lock.invite_user("Alice")
+
+    def test_invite_user_invalid_role(self, wifi_lock: Lock) -> None:
+        with pytest.raises(ValueError, match="role"):
+            wifi_lock.invite_user("Alice", access_level="owner")
+
+    def test_update_user_role_uses_cache_and_updates_it(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        resp_json = {
+            "identityId": "foo-bar-uuid",
+            "role": "admin",
+            "friendlyName": "Foo Bar",
+            "email": "foo@bar.xyz",
+        }
+        mock_auth.request.return_value = Mock(json=Mock(return_value=resp_json))
+
+        updated = wifi_lock.update_user_role(" foo-bar-uuid ", "ADMIN")
+        assert updated.role == "admin"
+        assert wifi_lock.users["foo-bar-uuid"] == updated
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__/users/foo-bar-uuid",
+            json={
+                "identityId": "foo-bar-uuid",
+                "role": "admin",
+                "friendlyName": "Foo Bar",
+                "email": "foo@bar.xyz",
+            },
+        )
+
+    @pytest.mark.parametrize("bad_id", ["", "   ", ["foo-bar-uuid"]])
+    def test_update_user_role_invalid_user_id(
+        self, wifi_lock: Lock, bad_id: Any
+    ) -> None:
+        with pytest.raises(ValueError, match="user_id"):
+            wifi_lock.update_user_role(bad_id, "admin")
+
+    def test_update_user_role_uncached_and_explicit_overrides(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        resp_json = {
+            "userId": "new-user",
+            "accessRole": "guest",
+            "name": "Bob",
+            "email": "bob@example.com",
+        }
+        mock_auth.request.return_value = Mock(json=Mock(return_value=resp_json))
+
+        updated = wifi_lock.update_user_role(
+            "new-user", "guest", name="Bob", email="bob@example.com"
+        )
+        assert updated.user_id == "new-user"
+        assert updated.role == "guest"
+        assert wifi_lock.users["new-user"] == updated
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__/users/new-user",
+            json={
+                "identityId": "new-user",
+                "role": "guest",
+                "friendlyName": "Bob",
+                "email": "bob@example.com",
+            },
+        )
+
+    def test_update_user_role_unauthenticated(self, wifi_lock: Lock) -> None:
+        wifi_lock._auth = None
+        with pytest.raises(NotAuthenticatedError):
+            wifi_lock.update_user_role("foo-bar-uuid", "admin")
+
+    def test_malformed_users_without_id_are_skipped(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        data = deepcopy(wifi_lock_json)
+        data["users"] = [
+            {"email": "no-id@example.com", "friendlyName": "Ghost"},
+            {"identityId": "", "email": "empty@example.com"},
+            {
+                "identityId": "valid-id",
+                "email": "valid@example.com",
+                "friendlyName": "Valid",
+                "role": "guest",
+            },
+        ]
+        lock = Lock.from_json(mock_auth, data)
+        assert list(lock.users.keys()) == ["valid-id"]
+
+    def test_update_user_role_rejects_owner_target(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        with pytest.raises(ValueError, match="owner"):
+            wifi_lock.update_user_role("user-uuid", "guest")
+        mock_auth.request.assert_not_called()
+
+    def test_update_user_role_non_json_response_falls_back(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(side_effect=ValueError("no json"))
+        )
+        updated = wifi_lock.update_user_role("foo-bar-uuid", "admin")
+        assert updated.user_id == "foo-bar-uuid"
+        assert updated.role == "admin"
+        assert updated.name == "Foo Bar"
+        assert wifi_lock.users["foo-bar-uuid"] == updated
+
+    def test_update_user_role_rejects_owner(self, wifi_lock: Lock) -> None:
+        with pytest.raises(ValueError, match="role"):
+            wifi_lock.update_user_role("foo-bar-uuid", "owner")
+
+    def test_remove_user(self, mock_auth: Mock, wifi_lock: Lock) -> None:
+        assert "foo-bar-uuid" in wifi_lock.users
+        wifi_lock.remove_user("foo-bar-uuid")
+        assert "foo-bar-uuid" not in wifi_lock.users
+        mock_auth.request.assert_called_once_with(
+            "delete", "devices/__wifi_uuid__/users/foo-bar-uuid"
+        )
+
+    def test_remove_user_rejects_owner_target(
+        self, mock_auth: Mock, wifi_lock: Lock
+    ) -> None:
+        with pytest.raises(ValueError, match="owner"):
+            wifi_lock.remove_user("user-uuid")
+        assert "user-uuid" in wifi_lock.users
+        mock_auth.request.assert_not_called()
+
+    def test_remove_user_unauthenticated(self, wifi_lock: Lock) -> None:
+        wifi_lock._auth = None
+        with pytest.raises(NotAuthenticatedError):
+            wifi_lock.remove_user("foo-bar-uuid")
+
+    @pytest.mark.parametrize("bad_id", ["", "   ", None])
+    def test_remove_user_invalid_id(self, wifi_lock: Lock, bad_id: Any) -> None:
+        with pytest.raises(ValueError, match="user_id"):
+            wifi_lock.remove_user(bad_id)

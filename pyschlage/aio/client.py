@@ -23,6 +23,7 @@ from ..firmware import (
     parse_firmware_manifest,
     validate_firmware_update_args,
 )
+from ..invitation import invitation_to_json
 from ..lock import (
     LockSchedule,
     access_code_limit,
@@ -42,10 +43,11 @@ from ..request import (
     UPDATE_ACCESS_CODE,
     UPDATE_FOB,
 )
-from ..user import User
+from ..user import User, lock_user_to_json
 from .backend import CloudBackend, LockBackend, Setting
 from .code import AccessCode, NewAccessCode
 from .credential import Credential
+from .invitation import Invitation
 from .lock import Lock
 from .notification import Notification
 from .transport import _DEFAULT_TIMEOUT, AiohttpTransport, Transport
@@ -203,6 +205,172 @@ class Schlage:
         """
         resp = await self._transport.send(request.get_users())
         return [User.from_json(user_json) for user_json in resp]
+
+    # -- Sharing and invitations -------------------------------------------
+
+    async def get_invitations(
+        self, device_id: Lock | str | None = None
+    ) -> list[Invitation]:
+        """Retrieves sharing invitations for this account.
+
+        Calls ``GET invitations/`` (matching the Schlage mobile app). When
+        ``device_id`` is provided, filters the returned invitations to that
+        lock.
+
+        :param device_id: Optional lock or device ID to filter invitations by.
+        :type device_id: pyschlage.aio.Lock or str or None
+        :rtype: list[pyschlage.aio.Invitation]
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        resp = await self._transport.send(request.get_invitations())
+        invitations = [Invitation.from_json(inv_json) for inv_json in resp]
+        if device_id is not None:
+            target_id = _device_id(device_id)
+            return [inv for inv in invitations if inv.device_id == target_id]
+        return invitations
+
+    async def create_invitation(
+        self,
+        device_id: Lock | str,
+        name: str,
+        access_level: str = "guest",
+    ) -> Invitation:
+        """Creates a lock sharing invitation.
+
+        :param device_id: The lock, or its device ID.
+        :type device_id: pyschlage.aio.Lock or str
+        :param name: Display name for the invitee (non-blank).
+        :type name: str
+        :param access_level: Access level to grant (``"admin"`` or ``"guest"``,
+            case-insensitive). Defaults to ``"guest"``.
+        :type access_level: str
+        :rtype: pyschlage.aio.Invitation
+        :raise ValueError: When ``device_id`` or ``name`` is blank, or
+            ``access_level`` is not ``"admin"`` or ``"guest"``.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        body = invitation_to_json(
+            name=name, device_id=_device_id(device_id), access_level=access_level
+        )
+        resp = await self._transport.send(request.create_invitation(body))
+        return Invitation.from_json(resp)
+
+    async def delete_invitation(self, invite_id: Invitation | str) -> None:
+        """Revokes and deletes a lock sharing invitation.
+
+        :param invite_id: The invitation snapshot or its ``invite_id``.
+        :type invite_id: pyschlage.aio.Invitation or str
+        :raise ValueError: When the invitation ID is blank or missing.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        target_id = (
+            invite_id.invite_id if isinstance(invite_id, Invitation) else invite_id
+        )
+        if not isinstance(target_id, str) or not target_id.strip():
+            raise ValueError("invite_id must be a non-empty string")
+        await self._transport.send(request.delete_invitation(target_id.strip()))
+
+    async def update_lock_user(
+        self,
+        device_id: Lock | str,
+        user_id: str,
+        role: str,
+        *,
+        name: str | None = None,
+        email: str | None = None,
+    ) -> User:
+        """Updates a user's role on a lock.
+
+        The cloud ``PUT`` body carries ``friendlyName`` and ``email`` alongside
+        ``role``. When ``device_id`` is a string (or the user is not present in
+        the :class:`~pyschlage.aio.Lock` snapshot's ``users``) and ``name`` /
+        ``email`` are omitted, empty strings are sent, which may overwrite
+        stored user metadata on the server. Pass a :class:`~pyschlage.aio.Lock`
+        snapshot or explicit ``name`` and ``email``.
+
+        :param device_id: The lock, or its device ID.
+        :type device_id: pyschlage.aio.Lock or str
+        :param user_id: Unique identifier of the user to update.
+        :type user_id: str
+        :param role: New role for the user (``"admin"`` or ``"guest"``,
+            case-insensitive). ``"owner"`` is not permitted.
+        :type role: str
+        :param name: Optional friendly name to send in the request body. When
+            omitted and a :class:`~pyschlage.aio.Lock` snapshot is given, falls
+            back to the cached user's name.
+        :type name: str or None
+        :param email: Optional email to send in the request body. When omitted
+            and a :class:`~pyschlage.aio.Lock` snapshot is given, falls back to
+            the cached user's email.
+        :type email: str or None
+        :rtype: pyschlage.user.User
+        :raise ValueError: When ``device_id`` or ``user_id`` is blank,
+            ``role`` is not ``"admin"`` or ``"guest"``, or the snapshot's
+            cached target user is the lock owner.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        target_device_id = _device_id(device_id)
+        if not isinstance(target_device_id, str) or not target_device_id.strip():
+            raise ValueError("device_id must be a non-empty string")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        normalized_user_id = user_id.strip()
+        existing = (
+            device_id.users.get(normalized_user_id)
+            if isinstance(device_id, Lock)
+            else None
+        )
+        if existing is not None and (existing.role or "").strip().lower() == "owner":
+            raise ValueError("Cannot update the role of the lock owner.")
+        resolved_name = (
+            name if name is not None else (existing.name if existing else None)
+        )
+        resolved_email = (
+            email if email is not None else (existing.email if existing else "")
+        )
+        body = lock_user_to_json(
+            user_id=normalized_user_id,
+            role=role,
+            name=resolved_name,
+            email=resolved_email,
+        )
+        resp = await self._transport.send(
+            request.update_lock_user(target_device_id.strip(), normalized_user_id, body)
+        )
+        return User.from_json(resp if isinstance(resp, dict) else body)
+
+    async def remove_lock_user(self, device_id: Lock | str, user_id: str) -> None:
+        """Removes a user's access from a lock.
+
+        :param device_id: The lock, or its device ID.
+        :type device_id: pyschlage.aio.Lock or str
+        :param user_id: Unique identifier of the user to remove.
+        :type user_id: str
+        :raise ValueError: When ``device_id`` or ``user_id`` is blank, or the
+            snapshot's cached target user is the lock owner.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        target_device_id = _device_id(device_id)
+        if not isinstance(target_device_id, str) or not target_device_id.strip():
+            raise ValueError("device_id must be a non-empty string")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        normalized_user_id = user_id.strip()
+        existing = (
+            device_id.users.get(normalized_user_id)
+            if isinstance(device_id, Lock)
+            else None
+        )
+        if existing is not None and (existing.role or "").strip().lower() == "owner":
+            raise ValueError("Cannot remove the lock owner.")
+        await self._transport.send(
+            request.remove_lock_user(target_device_id.strip(), normalized_user_id)
+        )
 
     async def mint_cat(self, lock: Lock | str, value: str) -> str:
         """Gets a new Cloud Access Token for a Bluetooth LE session.

@@ -10,6 +10,7 @@ async APIs use the same requests, and there is no second copy.
 from __future__ import annotations
 
 from typing import Any, NamedTuple
+from urllib.parse import quote
 
 CATSTAR_BASE_URL = "https://catstar.allegion.yonomi.cloud/v1"
 """Root URL of the service that makes a CAT for each BLE session.
@@ -478,3 +479,52 @@ def delete_notification(notification_id: str) -> Request:
     :meta private:
     """
     return Request("delete", f"notifications/{notification_id}")
+
+
+def get_invitations() -> Request:
+    """Returns a request that fetches all invitations for the account.
+
+    :meta private:
+    """
+    return Request("get", "invitations/")
+
+
+def create_invitation(invitation_json: dict[str, Any]) -> Request:
+    """Returns a request that creates a lock sharing invitation.
+
+    :meta private:
+    """
+    return Request("post", "invitations/", json=invitation_json)
+
+
+def delete_invitation(invite_id: str) -> Request:
+    """Returns a request that revokes/deletes an invitation.
+
+    :meta private:
+    """
+    return Request("delete", f"invitations/{quote(invite_id, safe='')}")
+
+
+def update_lock_user(
+    device_id: str, user_id: str, user_json: dict[str, Any]
+) -> Request:
+    """Returns a request that updates a user's role on a lock.
+
+    :meta private:
+    """
+    return Request(
+        "put",
+        f"devices/{quote(device_id, safe='')}/users/{quote(user_id, safe='')}",
+        json=user_json,
+    )
+
+
+def remove_lock_user(device_id: str, user_id: str) -> Request:
+    """Returns a request that removes a user from a lock.
+
+    :meta private:
+    """
+    return Request(
+        "delete",
+        f"devices/{quote(device_id, safe='')}/users/{quote(user_id, safe='')}",
+    )

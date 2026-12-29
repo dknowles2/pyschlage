@@ -5,6 +5,7 @@ from .auth import Auth
 from .credential import Credential, CredentialType
 from .device import AsyncCommandResponse
 from .firmware import Firmware
+from .invitation import Invitation
 from .lock import DualDoorConfig, Lock, LockSchedule, RelatedDevice
 
 __all__ = (
@@ -14,6 +15,7 @@ __all__ = (
     "CredentialType",
     "DualDoorConfig",
     "Firmware",
+    "Invitation",
     "Lock",
     "LockSchedule",
     "RelatedDevice",

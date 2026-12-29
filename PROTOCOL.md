@@ -31,6 +31,7 @@ WKD = Arrive, Selene = Gainsborough/Schlage Selene.
   - [Auto-lock times](#auto-lock-times)
   - [Scheduled locking](#scheduled-locking)
   - [Dual-door linked locks and Sense bridge linking](#dual-door-linked-locks-and-sense-bridge-linking)
+  - [Sharing and users](#sharing-and-users)
   - [Push updates](#push-updates)
 - [Bluetooth LE](#bluetooth-le)
   - [GATT profile](#gatt-profile)
@@ -1176,6 +1177,109 @@ the app's class name):
 The response is the full updated `SenseDevice` document. `pyschlage` exposes
 this as `Lock.set_dual_door_config()` (sync) and
 `pyschlage.aio.Schlage.set_dual_door_config()` (async).
+### Sharing and users
+
+Verified from Schlage Home 8.2.0 (`InviteApi` / `InviteApiService`,
+`LockUserApi` / `LockUserApiService`, `UserListUserCaseImpl`,
+`EditUserViewModel`, `UserListViewModel`, `COHLockKebabMenuViewModel`).
+
+#### Invitations
+
+`InviteApi` defines four endpoints (Retrofit declares
+`@Path(encoded = true, value = "urlencoded_...")`, meaning the caller supplies
+already-encoded path segments; `pyschlage` encodes IDs with
+`urllib.parse.quote(..., safe="")`):
+
+- `GET invitations/` — lists all invitations for the account
+  (`InviteApi.getAllRx()`). In 8.2.0, `UserListUserCaseImpl.pendingInvites()`
+  calls `GET invitations/` and filters client-side by `invite.deviceId ==
+  deviceId` (sorting by `expiresAt`). `pyschlage` matches this behavior in
+  `Schlage.invitations()`, `Lock.invitations()`, and
+  `aio.Schlage.get_invitations()`.
+- `GET invitations/{deviceId}` — declared on `InviteApi` (`getAll(deviceId)`),
+  no query parameters, unused in 8.2.0.
+- `POST invitations/` — creates a new invitation (`InviteApi.add(Invite)`).
+  The request body is a JSON-serialized `Invite` (`new Invite(name, deviceId,
+  accessLevel)`). Because Gson serializes all 9 string fields with `""`
+  defaults, the app sends all 9 keys with the other 6 set to `""`:
+
+  ```json
+  {
+    "name": "Alice",
+    "inviteId": "",
+    "token": "",
+    "deviceId": "<deviceId>",
+    "accessLevel": "guest",
+    "state": "",
+    "expiresAt": "",
+    "created": "",
+    "lastUpdated": ""
+  }
+  ```
+
+  Logical required fields: `name` (non-blank, not an email), `deviceId`, and
+  `accessLevel` (`"admin"` or `"guest"` — never `"owner"`). The response is
+  the created `Invite` object with `inviteId`, `token`, `state`, `created`,
+  `expiresAt`, and `lastUpdated` populated.
+- `DELETE invitations/{inviteId}` — revokes/deletes an invitation. No query
+  parameters; returns an empty body / HTTP 204 (`Void`; the app's
+  `SenseRetrofitBuilder.intercept204ErrorAsSuccess()` treats 204 as success).
+
+`Invite` response fields (all strings on the wire, defaulted to `""` in the
+app):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | str | Invitee display name. |
+| `inviteId` | str | Unique invitation ID. |
+| `token` | str | Invitation token used to accept the invite. |
+| `deviceId` | str | Target lock device ID. |
+| `accessLevel` | str | `"owner"`, `"admin"`, or `"guest"` (case-insensitive). |
+| `state` | str | `"pending"` or `"accepted"` (case-insensitive). |
+| `expiresAt` | ISO 8601 str | UTC timestamp (`yyyy-MM-dd'T'HH:mm:ss'Z'`). |
+| `created` | ISO 8601 str | UTC timestamp (`yyyy-MM-dd'T'HH:mm:ss'Z'`). |
+| `lastUpdated` | ISO 8601 str | UTC timestamp (`yyyy-MM-dd'T'HH:mm:ss'Z'`). |
+
+#### Lock users
+
+Listing a lock's users has no dedicated endpoint:
+`LockUserApiService.getAllLockUsersRx(deviceId)` fetches `GET devices/{id}`
+and reads `users[]` from the device document.
+
+`LockUserApi` defines two write endpoints (`@Path(encoded = true, ...)`;
+`pyschlage` URL-encodes `deviceId` and `userId`):
+
+- `PUT devices/{deviceId}/users/{userId}` — updates a user's role on the lock.
+  Request and response body use `LockUser`:
+
+  | Primary key | Deserialization alternate | Type | Notes |
+  | --- | --- | --- | --- |
+  | `identityId` | `userId` | str | User UUID. |
+  | `role` | `accessRole` | str | `"admin"` or `"guest"` on update (never `"owner"`). |
+  | `friendlyName` | `name` | str | Display name. |
+  | `email` | — | str | Email address. |
+
+  Gson serializes using the primary field names (`identityId`, `role`,
+  `friendlyName`, `email`) and accepts the alternates when deserializing.
+  `pyschlage.user.User.from_json()` accepts both primary and alternate keys.
+  Because the app always sends a populated `LockUser` taken from
+  `SenseDevice.users`, sending empty `friendlyName`/`email` strings when a user
+  is not cached may overwrite stored user metadata on the server; pass a `Lock`
+  with cached `users` or explicit `name` and `email`.
+- `DELETE devices/{deviceId}/users/{userId}` — removes a user from the lock.
+  No query parameters; returns an empty body / HTTP 204. Does **not** delete
+  notifications or access codes. (When a user deletes **themselves** in the
+  app and the lock has a paired bridge whose primary user matches, the app
+  first sends `unlinklock` to the bridge before calling `DELETE`.)
+
+#### Permissions and roles
+
+Top-level `role` on a device document (`Lock.role`) indicates the
+authenticated user's role on that lock: `"owner"`, `"admin"`, or `"guest"`
+(anything other than `"owner"` or `"admin"` is treated as `"guest"`). Both
+`"owner"` and `"admin"` can access user management (`!senseDevice.isGuest()`).
+Owners cannot be edited or removed via the UI, and invitations and role
+updates only permit `"admin"` or `"guest"`.
 
 ### Push updates
 
