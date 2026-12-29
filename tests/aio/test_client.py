@@ -1,5 +1,6 @@
 """Tests for the asynchronous API client."""
 
+from copy import deepcopy
 from dataclasses import replace
 import threading
 from typing import Any
@@ -1675,4 +1676,63 @@ class TestSharingAndUsers:
     ) -> None:
         with pytest.raises(ValueError):
             await schlage.remove_lock_user(device_id, user_id)
+        assert transport.requests == []
+
+
+class TestSetAlarmMode:
+    async def test_set_alarm_mode_wifi_with_buzzer(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_json: dict[str, Any],
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        updated_json = deepcopy(wifi_lock_json)
+        updated_json["attributes"]["alarmSelection"] = 1
+        updated_json["attributes"]["alarmSensitivity"] = 4
+        updated_json["attributes"]["actAlarmBuzzerEnabled"] = 1
+        transport.returns(updated_json)
+
+        got = await schlage.set_alarm_mode(
+            wifi_lock_snapshot,
+            AlarmMode.LOCK_UNLOCK,
+            sensitivity=4,
+            buzzer_enabled=True,
+        )
+        assert transport.request == request.put_lock_attributes(
+            "__wifi_uuid__",
+            {
+                "alarmSelection": 1,
+                "alarmSensitivity": 4,
+                "actAlarmBuzzerEnabled": 1,
+            },
+        )
+        assert got.alarm_mode is AlarmMode.LOCK_UNLOCK
+        assert got.alarm_sensitivity == 4
+        assert got.act_alarm_buzzer_enabled is True
+
+    async def test_set_alarm_mode_sense_omits_buzzer(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        ble_lock_json: dict[str, Any],
+        ble_lock_snapshot: Lock,
+    ) -> None:
+        transport.returns(ble_lock_json)
+        await schlage.set_alarm_mode(ble_lock_snapshot, AlarmMode.TAMPER, sensitivity=1)
+        assert transport.request == request.put_lock_attributes(
+            "__ble_uuid__",
+            {"alarmSelection": 2, "alarmSensitivity": 1},
+        )
+
+    async def test_set_alarm_mode_validation_before_send(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        with pytest.raises(ValueError, match="LOCK_UNLOCK"):
+            await schlage.set_alarm_mode(
+                wifi_lock_snapshot, AlarmMode.FORCED_ENTRY, buzzer_enabled=True
+            )
         assert transport.requests == []

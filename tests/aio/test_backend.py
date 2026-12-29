@@ -102,6 +102,8 @@ class TestCloudBackend:
             (Setting.BEEPER_ENABLED, 0, "beeperEnabled"),
             (Setting.LOCK_AND_LEAVE_ENABLED, 1, "lockAndLeaveEnabled"),
             (Setting.AUTO_LOCK_TIME, 15, "autoLockTime"),
+            (Setting.ALARM_SELECTION, 3, "alarmSelection"),
+            (Setting.ALARM_SENSITIVITY, 2, "alarmSensitivity"),
         ],
     )
     async def test_set_setting(

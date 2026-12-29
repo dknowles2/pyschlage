@@ -538,6 +538,7 @@ class LockFields(TypedDict):
     door_state: DoorState | None
     alarm_mode: AlarmMode | None
     alarm_sensitivity: int | None
+    act_alarm_buzzer_enabled: bool | None
     operating_mode: OperatingMode | None
     schedules: list[LockSchedule]
     max_schedules: int | None
@@ -660,6 +661,80 @@ def _parse_timezone(
     ):
         return None
     return datetime.timezone(datetime.timedelta(minutes=15 * quarter_hours))
+
+
+def _parse_act_alarm_buzzer(raw: Any) -> bool | None:
+    """Parses ``attributes.actAlarmBuzzerEnabled`` into a bool or None.
+
+    The cloud API sends ``0`` or ``1`` when supported, and ``-1`` or omits the
+    field when unsupported (for example, on Schlage Sense locks).
+    """
+    if type(raw) is bool:
+        return raw
+    if type(raw) is int and raw in (0, 1):
+        return bool(raw)
+    return None
+
+
+def alarm_mode_attributes(
+    mode: AlarmMode,
+    sensitivity: int | None = None,
+    buzzer_enabled: bool | None = None,
+    *,
+    device_type: str = "",
+) -> dict[str, int]:
+    """Validates built-in alarm arguments and builds the cloud attributes dict.
+
+    Matches the Schlage Home 8.2.0 rules:
+
+    - ``AlarmMode.DISABLED`` writes ``alarmSensitivity: -1``.
+    - Armed modes (``LOCK_UNLOCK``, ``TAMPER``, ``FORCED_ENTRY``) write
+      ``alarmSensitivity`` in ``1..5`` (1 = highest, 5 = lowest; default ``3``).
+    - Schlage Sense (``be479*``) locks omit ``actAlarmBuzzerEnabled``.
+    - Non-Sense locks (including Encode and Selene) always include
+      ``actAlarmBuzzerEnabled`` (``1`` only when ``mode`` is
+      ``AlarmMode.LOCK_UNLOCK`` and ``buzzer_enabled`` is ``True``; ``0``
+      otherwise).
+
+    :meta private:
+    """
+    if not isinstance(mode, AlarmMode):
+        raise TypeError(f"mode must be an AlarmMode, got {type(mode).__name__}")
+    if mode is AlarmMode.UNKNOWN:
+        raise ValueError("mode cannot be AlarmMode.UNKNOWN")
+    if buzzer_enabled is not None and type(buzzer_enabled) is not bool:
+        raise TypeError(
+            f"buzzer_enabled must be a bool or None, got {type(buzzer_enabled).__name__}"
+        )
+
+    if mode is AlarmMode.DISABLED:
+        if sensitivity is not None and not (
+            type(sensitivity) is int and sensitivity == -1
+        ):
+            raise ValueError("sensitivity cannot be set when disabling the alarm")
+        wire_sensitivity = -1
+    elif sensitivity is None:
+        wire_sensitivity = 3
+    elif type(sensitivity) is int and 1 <= sensitivity <= 5:
+        wire_sensitivity = sensitivity
+    else:
+        raise ValueError(
+            f"sensitivity must be an integer between 1 and 5, got {sensitivity!r}"
+        )
+
+    attrs: dict[str, int] = {
+        "alarmSelection": int(mode),
+        "alarmSensitivity": wire_sensitivity,
+    }
+    if device_type.startswith(DeviceType.SENSE):
+        if buzzer_enabled is not None:
+            raise ValueError("buzzer_enabled is not supported on Schlage Sense locks")
+        return attrs
+
+    if buzzer_enabled is True and mode is not AlarmMode.LOCK_UNLOCK:
+        raise ValueError("buzzer_enabled can only be True with AlarmMode.LOCK_UNLOCK")
+    attrs["actAlarmBuzzerEnabled"] = 1 if buzzer_enabled else 0
+    return attrs
 
 
 def dual_door_config_to_bitmask(
@@ -966,6 +1041,9 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "door_state": _enum_or_none(DoorState, attributes.get("doorState")),
         "alarm_mode": _enum_or_none(AlarmMode, attributes.get("alarmSelection")),
         "alarm_sensitivity": attributes.get("alarmSensitivity"),
+        "act_alarm_buzzer_enabled": _parse_act_alarm_buzzer(
+            attributes.get("actAlarmBuzzerEnabled")
+        ),
         "operating_mode": _enum_or_none(OperatingMode, attributes.get("opMode")),
         "schedules": _parse_schedules(attributes.get("scheduleParams")),
         "max_schedules": _parse_max_schedules(attributes.get("maxSchedule")),
@@ -1239,6 +1317,9 @@ class Lock(Device):
 
     alarm_sensitivity: int | None = None
     """The sensitivity of the built-in alarm of the lock."""
+
+    act_alarm_buzzer_enabled: bool | None = None
+    """Whether the lock beeps when the activity alarm triggers, or None if unavailable."""
 
     operating_mode: OperatingMode | None = None
     """The protocol that the lock uses."""
@@ -1791,6 +1872,47 @@ class Lock(Device):
         if auto_lock_time not in valid_times:
             raise ValueError(f"auto_lock_time must be one of: {valid_times}")
         self._put_attributes({"autoLockTime": auto_lock_time})
+
+    def set_alarm_mode(
+        self,
+        mode: AlarmMode,
+        sensitivity: int | None = None,
+        buzzer_enabled: bool | None = None,
+    ) -> None:
+        """Sets the built-in alarm mode, sensitivity, and activity buzzer.
+
+        Sends ``PUT devices/{deviceId}`` with ``alarmSelection``,
+        ``alarmSensitivity``, and (on non-Sense locks)
+        ``actAlarmBuzzerEnabled``. For Selene locks, enable the forced-entry
+        alarm with ``mode=AlarmMode.FORCED_ENTRY`` (defaults to sensitivity
+        ``3`` and buzzer off) and disable it with ``mode=AlarmMode.DISABLED``.
+
+        :param mode: The alarm mode to set. Cannot be ``AlarmMode.UNKNOWN``.
+        :type mode: pyschlage.device.AlarmMode
+        :param sensitivity: Sensitivity level from ``1`` (highest) to ``5``
+            (lowest). Defaults to ``3`` for armed modes and sends ``-1`` when
+            ``mode`` is ``AlarmMode.DISABLED``.
+        :type sensitivity: int | None
+        :param buzzer_enabled: Whether the lock beeps when the activity alarm
+            triggers. Only valid as ``True`` with ``AlarmMode.LOCK_UNLOCK`` on
+            non-Sense locks; must be ``None`` on Schlage Sense (``be479``)
+            locks.
+        :type buzzer_enabled: bool | None
+        :raise TypeError: When ``mode`` is not an :class:`AlarmMode` or
+            ``buzzer_enabled`` is not a ``bool`` or ``None``.
+        :raise ValueError: When ``mode`` is ``AlarmMode.UNKNOWN``,
+            ``sensitivity`` is out of range, or ``buzzer_enabled`` is invalid
+            for this lock or mode.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        attrs = alarm_mode_attributes(
+            mode,
+            sensitivity=sensitivity,
+            buzzer_enabled=buzzer_enabled,
+            device_type=self.device_type,
+        )
+        self._put_attributes(attrs)
 
     @property
     def supports_scheduled_locking(self) -> bool:
