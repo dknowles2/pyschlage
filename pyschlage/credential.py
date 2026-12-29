@@ -18,7 +18,7 @@ from .code import (
     TemporarySchedule,
 )
 from .common import Mutable
-from .device import Device
+from .device import Device, check_command_error, response_json_or_none
 from .exceptions import NotAuthenticatedError, UnknownError
 from .log import LockLog
 from .notification import ON_UNLOCK_ACTION, Notification, id_for_access_code
@@ -381,7 +381,8 @@ class Credential(Mutable):
 
         old_credential_id = self.credential_id
         resp = self._device.send_command(UPDATE_FOB, self.to_json())
-        resp_json = resp.json()
+        resp_json = response_json_or_none(resp)
+        check_command_error(resp_json, "Failed to save credential")
         if isinstance(resp_json, dict):
             resp_fob_id = resp_json.get("fobId")
             if isinstance(resp_fob_id, str) and resp_fob_id:
@@ -424,7 +425,8 @@ class Credential(Mutable):
             raise ValueError("Cannot delete a credential without a credential_id.")
 
         old_credential_id = self.credential_id
-        self._device.send_command(DELETE_FOB, {"fobId": old_credential_id})
+        resp = self._device.send_command(DELETE_FOB, {"fobId": old_credential_id})
+        check_command_error(response_json_or_none(resp), "Failed to delete credential")
         if self._notification is not None:
             try:
                 self._notification.delete()

@@ -127,6 +127,34 @@ def test_ping_bridge_propagates_not_authorized(mock_auth: mock.Mock) -> None:
         schlage.ping_bridge("__bridge_uuid__")
 
 
+def test_ping_bridge_command_error_504_returns_false(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(
+            return_value={
+                "result": None,
+                "error": {"statusCode": 504, "message": "Bridge offline"},
+            }
+        )
+    )
+    assert schlage.ping_bridge("__bridge_uuid__") is False
+
+
+def test_ping_bridge_command_error_non_504_raises(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(
+            return_value={
+                "result": None,
+                "error": {"statusCode": 500, "message": "Bridge error"},
+            }
+        )
+    )
+    with pytest.raises(UnknownError, match="Bridge error") as exc_info:
+        schlage.ping_bridge("__bridge_uuid__")
+    assert exc_info.value.status_code == 500
+
+
 def test_link_lock_to_bridge_uses_owner_user_id(
     mock_auth: mock.Mock, ble_lock_json: dict[str, Any]
 ) -> None:

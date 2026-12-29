@@ -552,6 +552,40 @@ class TestCredential:
         )
         assert cred.credential_id is None
 
+    def test_save_command_error(
+        self, mock_auth: Mock, credential_json: dict[str, Any]
+    ) -> None:
+        mock_device = create_autospec(Device, spec_set=True, device_id="__wifi_uuid__")
+        mock_device.send_command.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 400, "message": "Invalid fob"},
+                }
+            )
+        )
+        cred = Credential.from_json(mock_auth, credential_json, mock_device)
+        with pytest.raises(UnknownError, match="Invalid fob") as exc_info:
+            cred.save()
+        assert exc_info.value.status_code == 400
+
+    def test_delete_command_error(
+        self, mock_auth: Mock, credential_json: dict[str, Any]
+    ) -> None:
+        mock_device = create_autospec(Device, spec_set=True, device_id="__wifi_uuid__")
+        mock_device.send_command.return_value = Mock(
+            json=Mock(
+                return_value={
+                    "result": None,
+                    "error": {"statusCode": 500, "message": "Delete fob failed"},
+                }
+            )
+        )
+        cred = Credential.from_json(mock_auth, credential_json, mock_device)
+        with pytest.raises(UnknownError, match="Delete fob failed") as exc_info:
+            cred.delete()
+        assert exc_info.value.status_code == 500
+
 
 class TestCredentialMatching:
     def test_find_credential_by_id_case_and_hyphen_insensitive(

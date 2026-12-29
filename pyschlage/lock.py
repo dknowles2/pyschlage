@@ -33,6 +33,7 @@ from .device import (
     DoorState,
     LockState,
     OperatingMode,
+    check_command_error,
     response_json_or_none,
 )
 from .exceptions import NotAuthenticatedError, UnknownError
@@ -844,24 +845,6 @@ def unlink_lock_from_bridge_request(
     )
 
 
-def check_command_error(resp_json: Any, default_message: str) -> None:
-    """Raises ``UnknownError`` if a command response carries an ``error`` object.
-
-    :meta private:
-    """
-    if not isinstance(resp_json, dict):
-        return
-    error = resp_json.get("error")
-    if not isinstance(error, dict) or not error:
-        return
-    message = error.get("message")
-    status_code = error.get("statusCode")
-    raise UnknownError(
-        message if isinstance(message, str) and message else default_message,
-        status_code=(status_code if type(status_code) is int else None),
-    )
-
-
 def _firmware_major_version(firmware_version: str | None) -> int:
     """Returns the major version integer before the first dot, or 0 on parse error."""
     if not firmware_version:
@@ -1599,12 +1582,13 @@ class Lock(Device):
         if self._is_wifi_lock():
             send(self._auth, request.delete_logs(self.device_id))
         else:
-            send(
+            resp = send(
                 self._auth,
                 request.clear_history(
                     self.device_id, cat=self._cat, user_id=self._auth.user_id
                 ),
             )
+            check_command_error(response_json_or_none(resp), "Failed to clear logs")
 
     def update_datetime(self) -> None:
         """Synchronizes the lock's clock with the cloud/bridge current time.
@@ -1627,11 +1611,14 @@ class Lock(Device):
             )
         if not self._auth:
             raise NotAuthenticatedError
-        send(
+        resp = send(
             self._auth,
             request.update_lock_datetime(
                 self.device_id, cat=self._cat, user_id=self._auth.user_id
             ),
+        )
+        check_command_error(
+            response_json_or_none(resp), "Failed to update lock datetime"
         )
 
     def ping(self) -> bool:
@@ -1650,7 +1637,8 @@ class Lock(Device):
         if not self._auth:
             raise NotAuthenticatedError
         try:
-            send(self._auth, request.ping_lock(self.device_id))
+            resp = send(self._auth, request.ping_lock(self.device_id))
+            check_command_error(response_json_or_none(resp), "Failed to ping lock")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
                 return False
@@ -1772,7 +1760,10 @@ class Lock(Device):
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        self.send_command(DELETE_ALL_FOBS, {"fobId": ""})
+        resp = self.send_command(DELETE_ALL_FOBS, {"fobId": ""})
+        check_command_error(
+            response_json_or_none(resp), "Failed to delete all credentials"
+        )
         if self.credentials is not None:
             self.credentials.clear()
 

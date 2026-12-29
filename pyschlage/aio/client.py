@@ -736,11 +736,12 @@ class Schlage:
         if lock.is_wifi_lock:
             await self._transport.send(request.delete_logs(lock.device_id))
         else:
-            await self._transport.send(
+            resp = await self._transport.send(
                 request.clear_history(
                     lock.device_id, cat=lock.cat, user_id=self._user_id
                 )
             )
+            check_command_error(resp, "Failed to clear logs")
 
     # -- Maintenance -------------------------------------------------------
 
@@ -761,11 +762,12 @@ class Schlage:
             raise ValueError(
                 "Updating lock datetime is only supported on bridged (non-WiFi) locks."
             )
-        await self._transport.send(
+        resp = await self._transport.send(
             request.update_lock_datetime(
                 lock.device_id, cat=lock.cat, user_id=self._user_id
             )
         )
+        check_command_error(resp, "Failed to update lock datetime")
 
     async def ping_lock(self, lock: Lock | str) -> bool:
         """Pings a lock to check whether it is reachable.
@@ -781,7 +783,8 @@ class Schlage:
         :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
         """
         try:
-            await self._transport.send(request.ping_lock(_device_id(lock)))
+            resp = await self._transport.send(request.ping_lock(_device_id(lock)))
+            check_command_error(resp, "Failed to ping lock")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
                 return False
@@ -801,7 +804,8 @@ class Schlage:
         :raise pyschlage.exceptions.UnknownError: On other non-504 HTTP errors.
         """
         try:
-            await self._transport.send(request.ping_bridge(bridge_device_id))
+            resp = await self._transport.send(request.ping_bridge(bridge_device_id))
+            check_command_error(resp, "Failed to ping bridge")
         except UnknownError as ex:
             if ex.status_code == HTTPStatus.GATEWAY_TIMEOUT:
                 return False
@@ -854,6 +858,7 @@ class Schlage:
         resp = await self._transport.send(
             request.send_command(lock.device_id, ADD_ACCESS_CODE, code.to_json())
         )
+        check_command_error(resp, "Failed to add access code")
         # The service sends back only the new id. Thus, we make the returned
         # AccessCode from the data that we sent.
         added = AccessCode(
@@ -883,9 +888,10 @@ class Schlage:
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        await self._transport.send(
+        resp = await self._transport.send(
             request.send_command(code.device_id, UPDATE_ACCESS_CODE, code.to_json())
         )
+        check_command_error(resp, "Failed to update access code")
         return replace(
             code, _notification=await self._save_access_code_notification(code)
         )
@@ -898,9 +904,10 @@ class Schlage:
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        await self._transport.send(
+        resp = await self._transport.send(
             request.send_command(code.device_id, DELETE_ACCESS_CODE, code.to_json())
         )
+        check_command_error(resp, "Failed to delete access code")
         await self._delete_notification_if_present(code._notification)
 
     async def delete_all_access_codes(self, lock: Lock) -> None:
@@ -976,6 +983,7 @@ class Schlage:
                 credential.to_json(user_id=self._user_id),
             )
         )
+        check_command_error(resp, "Failed to update credential")
         credential_id = credential.credential_id
         if isinstance(resp, dict):
             resp_fob_id = resp.get("fobId")
@@ -1005,11 +1013,12 @@ class Schlage:
         """
         if not credential.credential_id:
             raise ValueError("Cannot delete a credential without a credential_id.")
-        await self._transport.send(
+        resp = await self._transport.send(
             request.send_command(
                 credential.device_id, DELETE_FOB, {"fobId": credential.credential_id}
             )
         )
+        check_command_error(resp, "Failed to delete credential")
         await self._delete_notification_if_present(credential._notification)
 
     async def delete_all_credentials(self, lock: Lock | str) -> None:
@@ -1020,9 +1029,10 @@ class Schlage:
         :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
-        await self._transport.send(
+        resp = await self._transport.send(
             request.send_command(_device_id(lock), DELETE_ALL_FOBS, {"fobId": ""})
         )
+        check_command_error(resp, "Failed to delete all credentials")
 
     # -- Asynchronous commands and firmware --------------------------------
 

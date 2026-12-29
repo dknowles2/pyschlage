@@ -10,7 +10,7 @@ from requests import Response
 
 from . import request
 from .common import Mutable, send
-from .exceptions import NotAuthenticatedError
+from .exceptions import NotAuthenticatedError, UnknownError
 
 
 class _MissingAsUnknown(IntEnum):
@@ -131,6 +131,31 @@ def response_json_or_none(resp: Response) -> Any:
         return resp.json()
     except ValueError:
         return None
+
+
+def check_command_error(resp_json: Any, default_message: str) -> None:
+    """Raises ``UnknownError`` if a command response carries an ``error`` object.
+
+    Ignores the benign ``{"statusCode": 0, "message": ""}`` sentinel as well as
+    ``statusCode == 0`` when a non-null ``result`` is present.
+
+    :meta private:
+    """
+    if not isinstance(resp_json, dict):
+        return
+    error = resp_json.get("error")
+    if not isinstance(error, dict) or not error:
+        return
+    message = error.get("message")
+    status_code = error.get("statusCode")
+    has_message = isinstance(message, str) and bool(message)
+    valid_status = status_code if type(status_code) is int else None
+    if valid_status == 0 and (not has_message or resp_json.get("result") is not None):
+        return
+    raise UnknownError(
+        message if has_message else default_message,
+        status_code=valid_status,
+    )
 
 
 @dataclass(frozen=True)

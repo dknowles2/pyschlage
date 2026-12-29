@@ -10,7 +10,7 @@ from typing import Any, TypedDict, cast
 from . import payload
 from .auth import Auth
 from .common import Mutable
-from .device import Device
+from .device import Device, check_command_error, response_json_or_none
 from .exceptions import InvalidCodeError, NotAuthenticatedError
 from .notification import ON_UNLOCK_ACTION, Notification, id_for_access_code
 from .request import ADD_ACCESS_CODE, DELETE_ACCESS_CODE, UPDATE_ACCESS_CODE
@@ -566,8 +566,9 @@ class AccessCode(Mutable):
 
         # NOTE: We do not call self._update_with() here, because the API
         # returns only the accesscodeId field.
-        resp_json = resp.json()
-        if "accesscodeId" in resp_json:
+        resp_json = response_json_or_none(resp)
+        check_command_error(resp_json, "Failed to save access code")
+        if isinstance(resp_json, dict) and "accesscodeId" in resp_json:
             self.access_code_id = resp_json["accesscodeId"]
 
         self.device_id = self._device.device_id
@@ -597,7 +598,8 @@ class AccessCode(Mutable):
         if self._auth is None:
             raise NotAuthenticatedError
         assert self._device is not None
-        self._device.send_command(DELETE_ACCESS_CODE, self.to_json())
+        resp = self._device.send_command(DELETE_ACCESS_CODE, self.to_json())
+        check_command_error(response_json_or_none(resp), "Failed to delete access code")
         if self._notification is not None:
             self._notification.delete()
         self._auth = None

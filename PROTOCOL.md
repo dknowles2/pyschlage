@@ -518,6 +518,15 @@ message when there is no `result`. When there is no `result`, `pyschlage`
 does not change the state of the lock. It raises `UnknownError` with
 `error.message`, if there is one.
 
+For all other synchronous `/commands` calls (`linklock`, `unlinklock`,
+`clearhistory`, `updatelockdatetime`, `pinglock`, `pingbridge`, access code
+commands, and key fob commands), `pyschlage` checks the HTTP 200 JSON body
+with `check_command_error()` and raises `UnknownError` (carrying
+`error.message` and `error.statusCode`) when a non-empty `error` object is
+present (ignoring `statusCode == 0` when `message` is empty or a non-null
+`result` is present). `ping`, `ping_lock`, and `ping_bridge` treat a
+`statusCode` of `504` as `False`.
+
 On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
 `{"statusCode": int, "error": str, "failureMessage": {"errorCode": str,
 "errorMessage": str}}` into `RemoteCommandException`, and synthesizes
