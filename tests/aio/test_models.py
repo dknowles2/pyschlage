@@ -250,15 +250,27 @@ class TestAccessCode:
         assert not code.disabled
         assert code.source is None
 
-    @pytest.mark.parametrize("source", [0, 1, 2, None])
+    @pytest.mark.parametrize(
+        ("raw_source", "want_source"),
+        [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (2.0, 2),
+            (None, None),
+            (True, None),
+            (2.5, None),
+            ("2", None),
+        ],
+    )
     def test_from_json_source(
-        self, access_code_json: dict[str, Any], source: int | None
+        self, access_code_json: dict[str, Any], raw_source: Any, want_source: int | None
     ) -> None:
-        access_code_json["accessCodeSource"] = source
+        access_code_json["accessCodeSource"] = raw_source
         code = AccessCode.from_json(
             access_code_json, device_id="__wifi_uuid__", device_type="be489wifi"
         )
-        assert code.source == source
+        assert code.source == want_source
         assert "accessCodeSource" not in code.to_json()
 
     def test_notify_on_use_follows_the_notification(

@@ -414,6 +414,20 @@ class AccessCodeFields(TypedDict):
     source: int | None
 
 
+def _parse_source(value: Any) -> int | None:
+    """Parses an integer access code source from JSON.
+
+    :meta private:
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
 def access_code_fields(
     json: payload.AccessCodeJson,
     *,
@@ -437,7 +451,7 @@ def access_code_fields(
         "schedule": schedule_from_json(json),
         "notify_on_use": notify_on_use,
         "device_id": device_id,
-        "source": json.get("accessCodeSource"),
+        "source": _parse_source(json.get("accessCodeSource")),
     }
 
 
@@ -476,7 +490,8 @@ class AccessCode(Mutable):
     source: int | None = None
     """Source of the access code, if reported by the lock.
 
-    Values greater than ``1`` indicate a HomeKit or Matter access code.
+    Values greater than ``1`` indicate a HomeKit access code. Read-only;
+    ignored by :meth:`save`.
     """
 
     _device: Device | None = field(default=None, repr=False)

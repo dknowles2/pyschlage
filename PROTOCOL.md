@@ -681,8 +681,12 @@ a separate object. See below.
 
 `pyschlage` exposes `accessCodeSource` as `AccessCode.source` (`int | None`).
 The Schlage Home 8.2.0 app treats codes with `accessCodeSource > 1` (or a
-`friendlyName` containing `"Homekit-0000"`) as HomeKit/Matter access codes.
-`accessCodeSource` is read-only and is not included in write payloads.
+`friendlyName` containing `"Homekit-0000"`) as HomeKit access codes; Matter
+access codes are not detected via `accessCodeSource` (the app detects them from
+a zeroed 24-hex-char `accesscodeId` UUID prefix and synthesizes
+`"MatterAccessCodes-0000<n>"` names). The app echoes `accessCodeSource` back in
+REST write bodies when non-null; `pyschlage` writes through
+`devices/{id}/commands` and does not send it.
 
 ### Credentials (key fobs)
 
