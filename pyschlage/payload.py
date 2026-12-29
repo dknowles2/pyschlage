@@ -141,6 +141,25 @@ class AccessCodeJson(TypedDict):
     disabled: NotRequired[int | None]
 
 
+class CredentialJson(TypedDict, total=False):
+    """A credential (key fob), as returned by ``GET /devices/{id}/storage/fob/``.
+
+    :meta private:
+    """
+
+    fobId: str
+    accesscodeId: str
+    friendlyName: str
+    credential: str | int | None
+    credentialLength: int | None
+    credType: int | None
+    disabled: int | bool | None
+    activationSecs: int | None
+    expirationSecs: int | None
+    schedule1: RecurringScheduleJson | None
+    schedule2: RecurringScheduleJson | None
+
+
 class LogMessageJson(TypedDict):
     """The ``message`` object of a log entry.
 

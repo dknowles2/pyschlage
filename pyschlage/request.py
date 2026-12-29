@@ -27,8 +27,17 @@ CHANGE_LOCK_STATE = "changelockstate"
 DELETE_ACCESS_CODE = "deleteaccesscode"
 """Command that deletes an access code from a lock."""
 
+DELETE_ALL_FOBS = "deleteallfobs"
+"""Command that deletes all key fob credentials from a lock."""
+
+DELETE_FOB = "deletefob"
+"""Command that deletes a key fob credential from a lock."""
+
 UPDATE_ACCESS_CODE = "updateaccesscode"
 """Command that updates an existing access code."""
+
+UPDATE_FOB = "updatefob"
+"""Command that updates an existing key fob credential."""
 
 
 class Request(NamedTuple):
@@ -205,6 +214,14 @@ def get_access_codes(device_id: str, *, limit: int) -> Request:
     return Request(
         "get", f"devices/{device_id}/storage/accesscode", params={"limit": limit}
     )
+
+
+def get_credentials(device_id: str, *, limit: int = 250) -> Request:
+    """Returns a request that fetches the key fob credentials of a lock.
+
+    :meta private:
+    """
+    return Request("get", f"devices/{device_id}/storage/fob/", params={"limit": limit})
 
 
 def get_notifications(device_id: str) -> Request:

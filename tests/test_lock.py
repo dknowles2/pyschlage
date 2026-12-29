@@ -1787,3 +1787,167 @@ class TestScheduledLocking:
     def test_set_schedules_unauthenticated(self) -> None:
         with pytest.raises(NotAuthenticatedError):
             Lock().set_schedules([])
+
+    @pytest.mark.parametrize(
+        ("device_type", "expected"),
+        [
+            ("gselent", True),
+            ("gselentble", True),
+            ("gselentwifi", True),
+            ("gselsec", True),
+            ("gselsecble", True),
+            ("gselsecwifi", True),
+            ("sselent", True),
+            ("sselentble", True),
+            ("sselentwifi", True),
+            ("sselsec", True),
+            ("sselsecble", True),
+            ("sselsecwifi", True),
+            ("be489wifi", False),
+            ("be499wifi", False),
+            ("fe789wifi", False),
+            ("be459wifi", False),
+            ("be889wifi", False),
+            ("be479", False),
+            ("br400", False),
+            ("", False),
+        ],
+    )
+    def test_supports_credentials(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        device_type: str,
+        expected: bool,
+    ) -> None:
+        lock_json["devicetypeId"] = device_type
+        lock = Lock.from_json(mock_auth, lock_json)
+        assert lock.supports_credentials is expected
+
+    def test_get_and_refresh_credentials(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().get_credentials()
+
+        lock_json["devicetypeId"] = "gselentwifi"
+        lock = Lock.from_json(mock_auth, lock_json)
+        fob_id = credential_json["fobId"]
+        fob_notif = deepcopy(notification_json)
+        fob_notif["notificationId"] = f"<user-id>_{fob_id}"
+        other_notif = deepcopy(notification_json)
+        other_notif["notificationId"] = f"<other-user>_{fob_id}"
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[fob_notif, other_notif])),
+            Mock(json=Mock(return_value=[credential_json])),
+        ]
+        lock.refresh_credentials()
+        assert lock.credentials is not None
+        assert list(lock.credentials.keys()) == [fob_id]
+        cred = lock.credentials[fob_id]
+        assert cred.name == "Front Fob"
+        assert cred.notify_on_use is True
+        assert cred._notification is not None
+        assert cred._notification.notification_id == f"<user-id>_{fob_id}"
+        mock_auth.request.assert_has_calls(
+            [
+                call("get", "notifications", params={"deviceId": "__wifi_uuid__"}),
+                call(
+                    "get",
+                    "devices/__wifi_uuid__/storage/fob/",
+                    params={"limit": 250},
+                ),
+            ]
+        )
+
+    def test_refresh_preserves_and_reloads_credentials(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        credential_json: dict[str, Any],
+    ) -> None:
+        lock = Lock.from_json(mock_auth, lock_json)
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[credential_json])),
+        ]
+        lock.refresh_credentials()
+        assert lock.credentials is not None
+        saved_creds = lock.credentials
+
+        # refresh(include_credentials=False) preserves existing credentials.
+        mock_auth.request.side_effect = [Mock(json=Mock(return_value=lock_json))]
+        lock.refresh()
+        assert lock.credentials == saved_creds
+
+        # refresh(include_credentials=True) fetches credentials again.
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=lock_json)),
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[credential_json])),
+        ]
+        lock.refresh(include_credentials=True)
+        assert lock.credentials is not None
+        assert credential_json["fobId"] in lock.credentials
+
+    def test_delete_all_credentials(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        credential_json: dict[str, Any],
+    ) -> None:
+        with pytest.raises(NotAuthenticatedError):
+            Lock().delete_all_credentials()
+
+        lock = Lock.from_json(mock_auth, lock_json)
+        mock_auth.request.return_value = Mock()
+        # Works when credentials has not been fetched yet.
+        lock.delete_all_credentials()
+        assert lock.credentials is None
+        mock_auth.request.assert_called_once_with(
+            "post",
+            "devices/__wifi_uuid__/commands",
+            json={"data": {"fobId": ""}, "name": "deleteallfobs"},
+        )
+
+        # Clears cached credentials dict when populated.
+        mock_auth.request.reset_mock()
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[credential_json])),
+            Mock(),
+        ]
+        lock.refresh_credentials()
+        assert lock.credentials
+        lock.delete_all_credentials()
+        assert lock.credentials == {}
+
+    def test_find_credential_and_credential_for_log(
+        self,
+        mock_auth: Mock,
+        lock_json: dict[str, Any],
+        credential_json: dict[str, Any],
+    ) -> None:
+        lock = Lock.from_json(mock_auth, lock_json)
+        log = LockLog(
+            created_at=datetime(2023, 3, 1, 17, 26, 47, tzinfo=UTC),
+            message="Unlocked by key fob",
+            event_code=75,
+            fob_id="A1B2C3D4E5F67890ABCDEF1234567890",
+        )
+        assert lock.find_credential(credential_json["fobId"]) is None
+        assert lock.credential_for_log(log) is None
+
+        mock_auth.request.side_effect = [
+            Mock(json=Mock(return_value=[])),
+            Mock(json=Mock(return_value=[credential_json])),
+        ]
+        lock.refresh_credentials()
+        found = lock.find_credential("A1B2C3D4E5F67890ABCDEF1234567890")
+        assert found is not None
+        assert found.name == "Front Fob"
+        assert lock.credential_for_log(log) is found

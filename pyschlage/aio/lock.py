@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from .. import payload
+from ..credential import match_credential_for_log
 from ..device import (
     WIFI_DEVICE_TYPES,
     AlarmMode,
@@ -23,10 +25,12 @@ from ..lock import (
     lock_diagnostics,
     lock_fields,
     preserve_lock_state_metadata,
+    supports_credentials,
     supports_scheduled_locking,
 )
 from ..log import LockLog
 from ..user import User
+from .credential import Credential
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,6 +257,14 @@ class Lock:
         return auto_lock_times_for(self.device_type)
 
     @property
+    def supports_credentials(self) -> bool:
+        """Whether this lock supports key fob credentials.
+
+        Only Selene-family locks support key fob credentials.
+        """
+        return supports_credentials(self.device_type)
+
+    @property
     def supports_scheduled_locking(self) -> bool:
         """Whether this lock supports scheduled locking.
 
@@ -285,3 +297,20 @@ class Lock:
         :rtype: bool
         """
         return is_keypad_disabled(logs)
+
+    @staticmethod
+    def credential_for_log(
+        log: LockLog, credentials: Iterable[Credential]
+    ) -> Credential | None:
+        """Finds the credential that caused a :class:`~pyschlage.log.LockLog`.
+
+        Matches ``log.fob_id`` (falling back to ``log.access_code_id`` on key
+        fob events) case-insensitively with hyphens stripped.
+
+        :param log: The log entry to attribute.
+        :type log: pyschlage.log.LockLog
+        :param credentials: Credentials fetched for this lock.
+        :type credentials: Iterable[pyschlage.aio.Credential]
+        :rtype: pyschlage.aio.Credential | None
+        """
+        return match_credential_for_log(log, credentials)

@@ -7,6 +7,7 @@ from pytest import fixture
 
 from pyschlage.auth import Auth
 from pyschlage.code import AccessCode
+from pyschlage.credential import Credential
 from pyschlage.device import Device
 from pyschlage.lock import Lock
 from pyschlage.log import LockLog
@@ -227,6 +228,35 @@ def access_code(
     mock_auth: Mock, wifi_device: Device, access_code_json: dict
 ) -> AccessCode:
     return AccessCode.from_json(mock_auth, access_code_json, wifi_device)
+
+
+@fixture
+def credential_json() -> dict[str, Any]:
+    return {
+        "fobId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "friendlyName": "Front Fob",
+        "credential": "0102030405060708",
+        "credentialLength": 16,
+        "credType": 0,
+        "disabled": 0,
+        "activationSecs": 0,
+        "expirationSecs": 4294967295,
+        "schedule1": {
+            "daysOfWeek": "7F",
+            "endHour": 23,
+            "endMinute": 59,
+            "startHour": 0,
+            "startMinute": 0,
+        },
+        "schedule2": None,
+    }
+
+
+@fixture
+def credential(
+    mock_auth: Mock, wifi_device: Device, credential_json: dict[str, Any]
+) -> Credential:
+    return Credential.from_json(mock_auth, credential_json, wifi_device)
 
 
 @fixture

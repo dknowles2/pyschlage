@@ -11,6 +11,7 @@ import pytest
 from pyschlage import request
 from pyschlage.aio.client import Schlage, connect
 from pyschlage.aio.code import AccessCode, NewAccessCode
+from pyschlage.aio.credential import Credential
 from pyschlage.aio.lock import Lock
 from pyschlage.aio.notification import Notification
 from pyschlage.device import AlarmMode
@@ -805,3 +806,200 @@ class TestAccessCodes:
         transport.returns(None, UnknownError("boom", status_code=500))
         with pytest.raises(UnknownError, match="boom"):
             await schlage.delete_access_code(code)
+
+
+class TestCredentials:
+    async def test_get_credentials(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        fob_id = credential_json["fobId"]
+        fob_notif = dict(notification_json, notificationId=f"{USER_ID}_{fob_id}")
+        transport.returns([fob_notif], [credential_json])
+        creds = await schlage.get_credentials(wifi_lock_snapshot)
+        assert len(creds) == 1
+        assert creds[0].credential_id == fob_id
+        assert creds[0].name == "Front Fob"
+        assert creds[0].notify_on_use is True
+        assert transport.requests == [
+            request.get_notifications("__wifi_uuid__"),
+            request.get_credentials("__wifi_uuid__", limit=250),
+        ]
+
+    async def test_update_credential_creates_notification(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        cred = Credential.from_json(
+            credential_json, device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        updated = replace(cred, name="Renamed Fob", notify_on_use=True)
+        notif_resp = dict(
+            notification_json,
+            notificationId=f"{USER_ID}_{cred.credential_id}",
+            filterValue="Renamed Fob",
+        )
+        transport.returns(credential_json, notif_resp)
+        saved = await schlage.update_credential(updated)
+        assert saved.name == "Renamed Fob"
+        assert saved._notification is not None
+        assert saved._notification.filter_value == "Renamed Fob"
+        assert transport.requests == [
+            request.send_command(
+                "__wifi_uuid__",
+                request.UPDATE_FOB,
+                updated.to_json(user_id=USER_ID),
+            ),
+            request.create_notification(
+                "__wifi_uuid__",
+                {
+                    "notificationId": f"{USER_ID}_{cred.credential_id}",
+                    "devicetypeId": "gselentwifi",
+                    "notificationDefinitionId": ON_UNLOCK_ACTION,
+                    "active": True,
+                    "filterValue": "Renamed Fob",
+                },
+            ),
+        ]
+
+    async def test_update_credential_updates_existing_notification(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        notif_id = f"{USER_ID}_{credential_json['fobId']}"
+        notif = Notification.from_json(dict(notification_json, notificationId=notif_id))
+        cred = Credential.from_json(
+            credential_json,
+            device_id="__wifi_uuid__",
+            device_type="gselentwifi",
+            notification=notif,
+        )
+        updated = replace(cred, notify_on_use=False)
+        transport.returns(
+            credential_json,
+            dict(notification_json, notificationId=notif_id, active=False),
+        )
+        saved = await schlage.update_credential(updated)
+        assert saved._notification is not None
+        assert saved._notification.active is False
+        assert transport.requests[1] == request.update_notification(
+            notif_id,
+            {
+                "notificationId": notif_id,
+                "devicetypeId": "gselentwifi",
+                "notificationDefinitionId": ON_UNLOCK_ACTION,
+                "active": False,
+                "filterValue": "Front Fob",
+            },
+        )
+
+    async def test_update_credential_requires_credential_id(
+        self, schlage: Schlage, transport: FakeTransport
+    ) -> None:
+        cred = Credential(
+            credential_id="", device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        with pytest.raises(ValueError, match="not supported"):
+            await schlage.update_credential(cred)
+        assert transport.requests == []
+
+    async def test_delete_credential(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        notif_id = f"{USER_ID}_{credential_json['fobId']}"
+        cred = Credential.from_json(
+            credential_json,
+            device_id="__wifi_uuid__",
+            device_type="gselentwifi",
+            notification=Notification.from_json(
+                dict(notification_json, notificationId=notif_id)
+            ),
+        )
+        await schlage.delete_credential(cred)
+        assert transport.requests == [
+            request.send_command(
+                "__wifi_uuid__",
+                request.DELETE_FOB,
+                {"fobId": credential_json["fobId"]},
+            ),
+            request.delete_notification(notif_id),
+        ]
+
+    async def test_delete_credential_without_notification(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        credential_json: dict[str, Any],
+    ) -> None:
+        cred = Credential.from_json(
+            credential_json, device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        await schlage.delete_credential(cred)
+        assert transport.requests == [
+            request.send_command(
+                "__wifi_uuid__",
+                request.DELETE_FOB,
+                {"fobId": credential_json["fobId"]},
+            )
+        ]
+
+    async def test_delete_credential_ignores_404_notification(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        credential_json: dict[str, Any],
+        notification_json: dict[str, Any],
+    ) -> None:
+        notif_id = f"{USER_ID}_{credential_json['fobId']}"
+        cred = Credential.from_json(
+            credential_json,
+            device_id="__wifi_uuid__",
+            device_type="gselentwifi",
+            notification=Notification.from_json(
+                dict(notification_json, notificationId=notif_id)
+            ),
+        )
+        transport.returns(None, UnknownError("gone", status_code=404))
+        await schlage.delete_credential(cred)
+        assert len(transport.requests) == 2
+
+    async def test_delete_credential_requires_credential_id(
+        self, schlage: Schlage, transport: FakeTransport
+    ) -> None:
+        cred = Credential(
+            credential_id="", device_id="__wifi_uuid__", device_type="gselentwifi"
+        )
+        with pytest.raises(ValueError, match="credential_id"):
+            await schlage.delete_credential(cred)
+        assert transport.requests == []
+
+    async def test_delete_all_credentials(
+        self,
+        schlage: Schlage,
+        transport: FakeTransport,
+        wifi_lock_snapshot: Lock,
+    ) -> None:
+        await schlage.delete_all_credentials(wifi_lock_snapshot)
+        await schlage.delete_all_credentials("__other_uuid__")
+        assert transport.requests == [
+            request.send_command(
+                "__wifi_uuid__", request.DELETE_ALL_FOBS, {"fobId": ""}
+            ),
+            request.send_command(
+                "__other_uuid__", request.DELETE_ALL_FOBS, {"fobId": ""}
+            ),
+        ]

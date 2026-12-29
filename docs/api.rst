@@ -55,6 +55,14 @@ The :class:`Schlage <pyschlage.Schlage>` object gives you
    :members:
    :undoc-members:
 
+.. autoclass:: pyschlage.credential.Credential
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.credential.CredentialType
+   :members:
+   :undoc-members:
+
 .. autoclass:: pyschlage.code.RecurringSchedule
    :members:
    :undoc-members:
@@ -157,6 +165,10 @@ is easy to find if something changed.
    :undoc-members:
 
 .. autoclass:: pyschlage.aio.NewAccessCode
+   :members:
+   :undoc-members:
+
+.. autoclass:: pyschlage.aio.Credential
    :members:
    :undoc-members:
 
