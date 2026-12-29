@@ -492,8 +492,12 @@ On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
 `RemoteCommandException(statusCode=504)` on HTTP 504. Both the sync (`Auth`)
 and async (`AiohttpTransport`) layers extract the error message in precedence
 order `message` -> `failureMessage.errorMessage` -> `error` -> HTTP reason
-phrase, raise `NotAuthorizedError` on HTTP 401/403, and expose
-`failureMessage.errorCode` as `UnknownError.error_code` on other errors.
+phrase, raise `NotAuthorizedError` on HTTP 401/403, and expose `status_code`
+and `failureMessage.errorCode` (`error_code`) on both `NotAuthorizedError`
+and `UnknownError`. Note that the Android app only logs out on HTTP 401
+(`SenseRetrofitBuilder.logoutOn401()`) and treats HTTP 403 like a revoked
+guest share (similar to 404); callers of `pyschlage` can inspect
+`NotAuthorizedError.status_code` to distinguish 401 from 403.
 
 #### Maintenance commands
 

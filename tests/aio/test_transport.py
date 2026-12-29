@@ -330,9 +330,13 @@ class TestErrors:
         self, transport: AiohttpTransport, service: FakeService, status: int
     ) -> None:
         service.status = status
-        service.body = {"message": "nope"}
-        with pytest.raises(NotAuthorizedError, match="nope"):
+        service.body = {
+            "failureMessage": {"errorCode": "E_AUTH", "errorMessage": "nope"}
+        }
+        with pytest.raises(NotAuthorizedError, match="nope") as excinfo:
             await transport.send(Request("get", "devices"))
+        assert excinfo.value.status_code == status
+        assert excinfo.value.error_code == "E_AUTH"
 
     async def test_unknown_error_uses_message(
         self, transport: AiohttpTransport, service: FakeService

@@ -115,7 +115,9 @@ class AiohttpTransport:
             return resp.body
         message, error_code = _extract_error_details(resp.body, resp.reason)
         if resp.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-            raise NotAuthorizedError(message)
+            raise NotAuthorizedError(
+                message, status_code=resp.status, error_code=error_code
+            )
         # Include the status so that callers can use it, as they can with the
         # errors of the synchronous transport. For example, when it saves a
         # notification, the client tries a different request on 404 and 409.

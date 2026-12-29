@@ -107,7 +107,9 @@ def _translate_http_errors(
                 body = None
             message, error_code = _extract_error_details(body, resp.reason or "")
             if resp.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-                raise NotAuthorizedError(message) from ex
+                raise NotAuthorizedError(
+                    message, status_code=resp.status_code, error_code=error_code
+                ) from ex
             raise UnknownError(
                 message, status_code=resp.status_code, error_code=error_code
             ) from ex

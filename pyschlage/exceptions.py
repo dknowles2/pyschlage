@@ -12,7 +12,25 @@ class NotAuthenticatedError(Error):
 
 
 class NotAuthorizedError(Error):
-    """Raised when invalid credentials are used."""
+    """Raised when invalid credentials are used.
+
+    :ivar status_code: The HTTP status code returned by the service, if
+        applicable.
+    :vartype status_code: int | None
+    :ivar error_code: The service error code (for example,
+        ``failureMessage.errorCode`` on ``/commands`` errors), if applicable.
+    :vartype error_code: str | None
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        status_code: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        super().__init__(*args)
+        self.status_code: int | None = status_code
+        self.error_code: str | None = error_code
 
 
 class UnknownError(Error):

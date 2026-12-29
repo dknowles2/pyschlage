@@ -163,11 +163,15 @@ def test_request_http_not_authorized(
     mock_resp.raise_for_status.side_effect = requests.HTTPError(f"{status_code}")
     mock_resp.status_code = status_code
     mock_resp.reason = "Unauthorized"
-    mock_resp.json.return_value = {"message": "nope"}
+    mock_resp.json.return_value = {
+        "failureMessage": {"errorCode": "E_AUTH", "errorMessage": "nope"}
+    }
     mock_request.return_value = mock_resp
 
-    with pytest.raises(NotAuthorizedError, match="nope"):
+    with pytest.raises(NotAuthorizedError, match="nope") as exc_info:
         auth.request("get", "/foo/bar")
+    assert exc_info.value.status_code == status_code
+    assert exc_info.value.error_code == "E_AUTH"
 
 
 @pytest.mark.parametrize(
