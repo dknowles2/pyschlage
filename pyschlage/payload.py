@@ -18,16 +18,37 @@ from __future__ import annotations
 from typing import Any, NotRequired, TypedDict
 
 
-class UserJson(TypedDict):
-    """A user, as returned by ``GET /users`` or nested in a lock.
+class UserJson(TypedDict, total=False):
+    """A user, as returned by ``GET /users``, nested in a lock, or returned by
+    ``PUT /devices/{id}/users/{userId}``.
 
     :meta private:
     """
 
     email: str
     identityId: str
-    friendlyName: NotRequired[str | None]
-    role: NotRequired[str | None]
+    userId: str
+    friendlyName: str | None
+    name: str | None
+    role: str | None
+    accessRole: str | None
+
+
+class InvitationJson(TypedDict, total=False):
+    """An invitation, as returned by ``GET /invitations/`` or ``POST /invitations/``.
+
+    :meta private:
+    """
+
+    name: str
+    inviteId: str
+    token: str
+    deviceId: str
+    accessLevel: str
+    state: str
+    expiresAt: str
+    created: str
+    lastUpdated: str
 
 
 class LockStateMetadataJson(TypedDict):
@@ -130,6 +151,7 @@ class LockJson(TypedDict):
     connected: NotRequired[bool]
     users: NotRequired[list[dict[str, Any]]]
     relatedDevices: NotRequired[list[Any]]
+    role: NotRequired[str | None]
     CAT: NotRequired[str]
     SAT: NotRequired[str]
 

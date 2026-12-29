@@ -9,6 +9,7 @@ from pyschlage.auth import Auth
 from pyschlage.code import AccessCode
 from pyschlage.credential import Credential
 from pyschlage.device import Device
+from pyschlage.invitation import Invitation
 from pyschlage.lock import Lock
 from pyschlage.log import LockLog
 from pyschlage.notification import ON_UNLOCK_ACTION, Notification
@@ -302,3 +303,23 @@ def log_json() -> dict[str, Any]:
 @fixture
 def lock_log(log_json: dict[str, Any]) -> LockLog:
     return LockLog.from_json(log_json)
+
+
+@fixture
+def invitation_json() -> dict[str, Any]:
+    return {
+        "name": "Alice",
+        "inviteId": "invite-uuid-1",
+        "token": "secret-invite-token",
+        "deviceId": "__wifi_uuid__",
+        "accessLevel": "guest",
+        "state": "pending",
+        "expiresAt": "2026-01-15T12:00:00Z",
+        "created": "2026-01-01T12:00:00Z",
+        "lastUpdated": "2026-01-02T12:00:00Z",
+    }
+
+
+@fixture
+def invitation(mock_auth: Mock, invitation_json: dict[str, Any]) -> Invitation:
+    return Invitation.from_json(mock_auth, invitation_json)

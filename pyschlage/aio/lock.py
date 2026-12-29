@@ -195,6 +195,8 @@ class Lock:
 
     dual_door: DualDoorConfig | None = None
     """Dual-door linked-lock configuration reported by Selene locks, or None."""
+    role: str | None = None
+    """The authenticated user's role for this lock (e.g. ``"owner"``, ``"admin"``, or ``"guest"``)."""
 
     users: dict[str, User] = field(default_factory=dict)
     """Users with access to this lock, keyed by their ID."""

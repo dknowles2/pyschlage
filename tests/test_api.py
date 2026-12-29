@@ -289,3 +289,33 @@ def test_unlink_lock_from_bridge_empty_body_succeeds(
 
     schlage.unlink_lock_from_bridge("__bridge_uuid__", lock)
     mock_auth.request.assert_called_once()
+
+
+def test_invitations(mock_auth: mock.Mock, invitation_json: dict[str, Any]) -> None:
+    other = dict(invitation_json, inviteId="invite-uuid-2", deviceId="__other__")
+    schlage = api.Schlage(mock_auth)
+    mock_auth.request.return_value = mock.Mock(
+        json=mock.Mock(return_value=[invitation_json, other])
+    )
+
+    all_invites = schlage.invitations()
+    assert len(all_invites) == 2
+    assert all_invites[0].invite_id == "invite-uuid-1"
+    mock_auth.request.assert_called_once_with("get", "invitations/")
+
+    filtered = schlage.invitations(device_id="__wifi_uuid__")
+    assert len(filtered) == 1
+    assert filtered[0].invite_id == "invite-uuid-1"
+
+
+def test_delete_invitation(mock_auth: mock.Mock) -> None:
+    schlage = api.Schlage(mock_auth)
+    schlage.delete_invitation(" invite-uuid-1 ")
+    mock_auth.request.assert_called_once_with("delete", "invitations/invite-uuid-1")
+
+
+@pytest.mark.parametrize("bad_id", ["", "   ", None])
+def test_delete_invitation_invalid(mock_auth: mock.Mock, bad_id: Any) -> None:
+    schlage = api.Schlage(mock_auth)
+    with pytest.raises(ValueError, match="invite_id"):
+        schlage.delete_invitation(bad_id)
