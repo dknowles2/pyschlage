@@ -389,9 +389,12 @@ passes `attributes.timezone` to `Schedule.parseScheduleData` (stored as
 `mTimezone`), though `Schedule.getBytes()` omits it and `getTimezone()` has no
 callers.
 
-Writes use `PUT devices/{id}` with `{"attributes": {...}}`. The response is
-the full updated device. `pyschlage.lock.Lock._put_attributes` works in this
-way.
+Writes use `PUT devices/{id}` with `{"attributes": {...}}` (for device
+attributes, via `pyschlage.lock.Lock._put_attributes`) or `{"name": "..."}`
+(to rename the lock, via `Lock.set_name()` / `pyschlage.aio.Schlage.set_name()`).
+The response is normally the full updated device; if a rename response omits
+full device attributes, `pyschlage` updates `name` directly (matching
+`LockSettingsViewModel.updateDeviceName`).
 
 ### Enumerations
 
@@ -1368,7 +1371,8 @@ already-encoded path segments; `pyschlage` encodes IDs with
   (`patchLock`) to set the lock's local nickname (`{"name": "<nickname>"}`).
   `pyschlage` exposes `POST devices` as `Schlage.accept_invitation()` (sync)
   and `pyschlage.aio.Schlage.accept_invitation()` (async) without renaming the
-  lock (see #738 for lock rename support), falling back to `GET devices/{id}`
+  lock (use `Lock.set_name()` / `pyschlage.aio.Schlage.set_name()` to rename
+  it), falling back to `GET devices/{id}`
   if the `POST` response omits full device attributes.
 
 `Invite` response fields (all strings on the wire, defaulted to `""` in the

@@ -37,9 +37,11 @@ from ..lock import (
     alarm_mode_attributes,
     check_command_error,
     dual_door_config_to_bitmask,
+    is_full_lock_json,
     link_lock_to_bridge_request,
     schedule_lock_to_json,
     unlink_lock_from_bridge_request,
+    validate_lock_name,
 )
 from ..log import LockLog
 from ..notification import ON_UNLOCK_ACTION, id_for_access_code
@@ -521,6 +523,26 @@ class Schlage:
         :raise pyschlage.exceptions.UnknownError: On other errors.
         """
         return await self._backend.set_locked(lock, locked)
+
+    async def set_name(self, lock: Lock, name: str) -> Lock:
+        """Renames a lock.
+
+        :param lock: The lock to rename.
+        :type lock: pyschlage.aio.Lock
+        :param name: The new non-blank name for the lock.
+        :type name: str
+        :rtype: pyschlage.aio.Lock
+        :raise ValueError: When ``name`` is empty or whitespace-only.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        normalized = validate_lock_name(name)
+        resp = await self._transport.send(
+            request.put_lock_name(lock.device_id, normalized)
+        )
+        if is_full_lock_json(resp):
+            return lock.refreshed(resp)
+        return replace(lock, name=normalized)
 
     async def set_beeper(self, lock: Lock, enabled: bool) -> Lock:
         """Sets the beeper_enabled setting.
