@@ -24,6 +24,9 @@ ADD_ACCESS_CODE = "addaccesscode"
 CHANGE_LOCK_STATE = "changelockstate"
 """Command that locks or unlocks a lock connected through a bridge."""
 
+CLEAR_HISTORY = "clearhistory"
+"""Command that clears activity logs on a lock connected through a bridge."""
+
 DELETE_ACCESS_CODE = "deleteaccesscode"
 """Command that deletes an access code from a lock."""
 
@@ -33,11 +36,20 @@ DELETE_ALL_FOBS = "deleteallfobs"
 DELETE_FOB = "deletefob"
 """Command that deletes a key fob credential from a lock."""
 
+PING_BRIDGE = "pingbridge"
+"""Command that checks whether a Wi-Fi bridge is reachable."""
+
+PING_LOCK = "pinglock"
+"""Command that checks whether a WiFi lock is reachable."""
+
 UPDATE_ACCESS_CODE = "updateaccesscode"
 """Command that updates an existing access code."""
 
 UPDATE_FOB = "updatefob"
 """Command that updates an existing key fob credential."""
+
+UPDATE_LOCK_DATETIME = "updatelockdatetime"
+"""Command that synchronizes the clock of a lock connected through a bridge."""
 
 
 class Request(NamedTuple):
@@ -146,6 +158,62 @@ def get_logs(
     if sort_desc:
         params["sort"] = "desc"
     return Request("get", f"devices/{device_id}/logs", params=params)
+
+
+def delete_logs(device_id: str) -> Request:
+    """Returns a request that clears the activity logs of a WiFi lock.
+
+    :meta private:
+    """
+    return Request("delete", f"devices/{device_id}/logs")
+
+
+def clear_history(device_id: str, *, cat: str, user_id: str) -> Request:
+    """Returns a request that clears the activity logs of a bridged lock.
+
+    :meta private:
+    """
+    return send_command(
+        device_id,
+        CLEAR_HISTORY,
+        {
+            "CAT": cat,
+            "deviceId": device_id,
+            "userId": user_id,
+        },
+    )
+
+
+def update_lock_datetime(device_id: str, *, cat: str, user_id: str) -> Request:
+    """Returns a request that synchronizes the clock of a bridged lock.
+
+    :meta private:
+    """
+    return send_command(
+        device_id,
+        UPDATE_LOCK_DATETIME,
+        {
+            "CAT": cat,
+            "deviceId": device_id,
+            "userId": user_id,
+        },
+    )
+
+
+def ping_lock(device_id: str) -> Request:
+    """Returns a request that pings a lock to check reachability.
+
+    :meta private:
+    """
+    return send_command(device_id, PING_LOCK, {})
+
+
+def ping_bridge(bridge_device_id: str) -> Request:
+    """Returns a request that pings a Wi-Fi bridge to check reachability.
+
+    :meta private:
+    """
+    return send_command(bridge_device_id, PING_BRIDGE, {})
 
 
 def mint_cat(device_id: str, value: str) -> Request:

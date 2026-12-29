@@ -414,11 +414,11 @@ differently):
 | `deleteaccesscode` | `pyschlage` uses this. |
 | `deleteallaccesscodes` | |
 | `gethistory` | |
-| `clearhistory` | |
-| `updatelockdatetime` | |
+| `clearhistory` | `pyschlage` uses this for non-WiFi (bridged Sense) locks; WiFi locks use `DELETE devices/{deviceId}/logs`. Neither has a UI caller in 8.2.0, and the `clearhistory` `data` shape is inferred/unverified (no factory method in 8.2.0). |
+| `updatelockdatetime` | `pyschlage` uses this for non-WiFi (bridged Sense) locks. Not supported on WiFi locks. |
 | `updatelockfirmware` | |
 | `linklock` / `unlinklock` | Dual-door pairing. |
-| `pinglock` / `pingbridge` | |
+| `pinglock` / `pingbridge` | `pyschlage` uses both (`data: {}`). HTTP 2xx = reachable, HTTP 504 = disconnected. |
 | `fwupdatebridge` | |
 | `deletebridge` | |
 | `getcredential` / `addcredential` / `updatecredential` / `deletecredential` / `deleteallcredential` | BLE CBOR command switch enum only (`CredentialCborCommandFactory`); never sent over cloud REST. |
@@ -463,6 +463,57 @@ only because it is present. It reads `error` only to make an exception
 message when there is no `result`. When there is no `result`, `pyschlage`
 does not change the state of the lock. It raises `UnknownError` with
 `error.message`, if there is one.
+
+On HTTP 4xx/5xx from `/commands`, `SenseCommandErrorAdapter` parses
+`{"statusCode": int, "error": str, "failureMessage": {"errorCode": str,
+"errorMessage": str}}` into `RemoteCommandException`, and synthesizes
+`RemoteCommandException(statusCode=504)` on HTTP 504. Note that `pyschlage`
+only reads a top-level `message` key (falling back to the HTTP reason phrase),
+so `failureMessage.errorMessage` is not surfaced in `UnknownError`.
+
+#### Maintenance commands
+
+- **Clear history (`DELETE devices/{deviceId}/logs` and `clearhistory`)**:
+  - WiFi-mode locks (`DenaliRemoteDeviceService`: Encode, Encode Plus, Encode
+    Lever, Arrive, Sense Pro, Selene WiFi) use REST
+    `DELETE devices/{deviceId}/logs` (`LockHistoryApi.clearAllHistory`, no
+    query params, no body, empty response). `LockHistoryApiService` checks that
+    `userId` is non-empty, but does not send it on the wire.
+  - Bridged Sense locks (`SenseRemoteDeviceService`) send
+    `POST devices/{deviceId}/commands` with
+    `{"name": "clearhistory", "data": {"deviceId": ..., "CAT": ..., "userId": ...}}`.
+    **Inferred/unverified:** `RemoteCommandType.CLEAR_HISTORY` exists only as
+    an enum constant in 8.2.0 with no `RemoteCommand` factory method, so the
+    `data` payload is inferred by analogy with `updatelockdatetime` (the
+    legacy command counterpart to `gethistory`). Bridged-lock log clearing is
+    untested against the live service.
+  - Both `DELETE devices/{deviceId}/logs` and `RemoteCommandType.CLEAR_HISTORY`
+    have **zero UI callers** in Schlage Home 8.2.0.
+- **Update lock datetime (`updatelockdatetime`)**:
+  - `RemoteCommand.updateDateTime(SenseDevice, userId)` sends
+    `POST devices/{deviceId}/commands` with
+    `{"name": "updatelockdatetime", "data": {"deviceId": ..., "CAT": ..., "userId": ...}}`.
+  - No `startEpoch`, `time`, or `timezone` fields are sent; the cloud/bridge
+    supplies the current time. `RemoteCommandResponse.result` is ignored; HTTP
+    2xx means success (in the app, 5xx except 502 falls back to BLE
+    `updateTimeRx`).
+  - Supported only on **Sense (bridged)** locks (`SenseRemoteDeviceService`).
+    Not supported on WiFi-mode locks (`DenaliRemoteDeviceService.updateTime()`
+    throws `MethodNotSupportedThrowable`).
+- **Ping lock (`pinglock`) and ping bridge (`pingbridge`)**:
+  - `pinglock`: `POST devices/{deviceId}/commands` with
+    `{"name": "pinglock", "data": {}}` (30 s timeout in `LockCommandApi`). Used
+    for WiFi-mode locks (`DenaliRemoteDeviceService.getWifiConnectedLockStatus()`,
+    skipped when `senseDevice.isGuest()`, and during remote firmware updates).
+    `result` is ignored; HTTP 2xx indicates reachable and HTTP 504 is
+    explicitly treated as `LOCK_DISCONNECTED_STATUS`.
+  - `pingbridge`: `POST devices/{bridgeId}/commands` with
+    `{"name": "pingbridge", "data": {}}` (5 s timeout in `CloudApi.pingBridge`).
+    Used for the Wi-Fi Bridge / Adapter (`DeviceType.BRIDGE` / `br400`).
+    `result` is ignored; HTTP 2xx sets `reachable(true)`. While the app catches
+    all errors to set `reachable(false)`, `pyschlage` treats HTTP 504 as
+    `False` and propagates other errors (such as 401/403 or 500) so auth and
+    server failures are not silently masked.
 
 ### Access codes
 

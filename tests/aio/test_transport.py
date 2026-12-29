@@ -160,6 +160,13 @@ class TestSend:
         service.body = {"ok": True}
         assert await transport.send(Request("get", "devices")) == {"ok": True}
 
+    async def test_handles_empty_204_response(
+        self, transport: AiohttpTransport, service: FakeService
+    ) -> None:
+        service.status = 204
+        service.raw_body = b""
+        assert await transport.send(Request("delete", "devices/abc/logs")) is None
+
 
 class TestTimeout:
     async def test_applies_its_own_timeout(
