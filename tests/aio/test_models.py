@@ -467,3 +467,21 @@ class TestCredential:
             lock_together=True,
             deadlock_together=True,
         )
+
+    def test_lock_state_and_last_talked_time(
+        self, ble_lock_json: dict[str, Any], wifi_lock_json: dict[str, Any]
+    ) -> None:
+        from pyschlage.device import LockState
+
+        ble_lock = Lock.from_json(ble_lock_json)
+        assert ble_lock.lock_state is LockState.LOCKED
+        assert ble_lock.last_talked_time == datetime(
+            2022, 12, 20, 22, 46, 11, tzinfo=UTC
+        )
+
+        wifi_lock_json["attributes"]["lockState"] = int(LockState.PASSAGE_MODE)
+        wifi_lock_json["attributes"]["lastTalkedTime"] = ["2024-06-01T08:00:00Z"]
+        wifi_lock = Lock.from_json(wifi_lock_json)
+        assert wifi_lock.lock_state is LockState.PASSAGE_MODE
+        assert wifi_lock.is_locked is False
+        assert wifi_lock.last_talked_time == datetime(2024, 6, 1, 8, 0, 0, tzinfo=UTC)

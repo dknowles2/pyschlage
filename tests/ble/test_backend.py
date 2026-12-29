@@ -211,6 +211,7 @@ class TestMergeLockState:
         )
         assert lock.is_locked is False
         assert lock.is_jammed is True
+        assert lock.lock_state is LockState.JAMMED
 
     def test_deadlocked_is_locked(self, wifi_lock_snapshot: Lock) -> None:
         lock = backend.merge_lock_state(
@@ -218,6 +219,7 @@ class TestMergeLockState:
         )
         assert lock.is_locked is True
         assert lock.is_jammed is False
+        assert lock.lock_state is LockState.DEADLOCKED
 
     def test_an_unknown_state_is_unavailable(self, wifi_lock_snapshot: Lock) -> None:
         lock = backend.merge_lock_state(
@@ -225,6 +227,7 @@ class TestMergeLockState:
         )
         assert lock.is_locked is None
         assert lock.is_jammed is None
+        assert lock.lock_state is LockState.UNKNOWN
 
     def test_takes_the_battery_level(self, wifi_lock_snapshot: Lock) -> None:
         lock = backend.merge_lock_state(
@@ -458,6 +461,7 @@ class TestBleBackend:
         read.assert_awaited_once()
         assert got.is_locked is None
         assert got.is_jammed is None
+        assert got.lock_state is None
 
     @pytest.mark.parametrize(
         ("setting", "value", "attribute", "field", "want"),

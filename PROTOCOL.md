@@ -313,9 +313,9 @@ These are the `attributes` keys that the app reads, and the
 | `doorState` | `DoorState` enum | `door_state` |
 | `dualDoorComm` | object | `dual_door` |
 | `keypadFirmwareVersion` | str | `keypad_firmware_version` |
-| `lastTalkedTime` | ISO 8601 str | — |
+| `lastTalkedTime` | ISO 8601 str or list[str] (UTC) | `last_talked_time` |
 | `lockAndLeaveEnabled` | int (bool) | `lock_and_leave_enabled` |
-| `lockState` | `LockState` enum | `is_locked` / `is_jammed` |
+| `lockState` | `LockState` enum | `lock_state`, `is_locked`, `is_jammed` |
 | `lockStateMetadata` | object | `lock_state_metadata` |
 | `macAddress` | str | `mac_address` |
 | `mainFirmwareVersion` | str | `firmware_version` |
@@ -410,7 +410,15 @@ LockMode         0 UNKNOWN, 1 SCHLAGE, 2 HOMEKIT, 3 SIMULTANEOUS
 `pyschlage` maps `LOCKED` and `DEADLOCKED` to locked, `UNLOCKED` and
 `PASSAGE_MODE` to unlocked, and `JAMMED` and `MOTOR_JAMMED` to jammed.
 `UNKNOWN`, `INVALID` and a missing `lockState` give `None` for `is_locked`
-and `is_jammed`.
+and `is_jammed`. `Lock.lock_state` also exposes the raw `LockState` enum
+(from cloud `attributes.lockState`, bridged `changelockstate` replies, and
+BLE report key `0`).
+
+`attributes.lastTalkedTime` is deserialized in Schlage Home 8.2.0 with
+`StringOrArrayElement` (either an ISO-8601 UTC string such as
+`"2022-12-20T22:46:11Z"` or a single-element list of strings) and parsed by
+`LinkedLocksMainPageAdapter` as UTC (`yyyy-MM-dd'T'HH:mm:ss'Z'`). `pyschlage`
+exposes it as `Lock.last_talked_time` (`datetime | None`, UTC-aware).
 
 `SenseDeviceAttributes.Model` has four `modelName` values (`BE479CAM619`,
 `BE479CEN619`, `BE489CAM619`, `BE489CEN619`) and maps all other values to
