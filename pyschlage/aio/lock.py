@@ -168,6 +168,9 @@ class Lock:
     alarm_sensitivity: int | None = None
     """The sensitivity of the built-in alarm of the lock."""
 
+    act_alarm_buzzer_enabled: bool | None = None
+    """Whether the lock beeps when the activity alarm triggers, or None if unavailable."""
+
     operating_mode: OperatingMode | None = None
     """The protocol that the lock uses."""
 

@@ -2666,3 +2666,144 @@ class TestSharingAndUsers:
     def test_remove_user_invalid_id(self, wifi_lock: Lock, bad_id: Any) -> None:
         with pytest.raises(ValueError, match="user_id"):
             wifi_lock.remove_user(bad_id)
+
+
+class TestBuiltInAlarm:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (0, False),
+            (1, True),
+            (False, False),
+            (True, True),
+            (-1, None),
+            (2, None),
+            ("1", None),
+            (None, None),
+        ],
+    )
+    def test_parse_act_alarm_buzzer_enabled(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        raw: Any,
+        expected: bool | None,
+    ) -> None:
+        wifi_lock_json["attributes"]["actAlarmBuzzerEnabled"] = raw
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.act_alarm_buzzer_enabled is expected
+
+    def test_parse_act_alarm_buzzer_missing_on_sense(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        lock = Lock.from_json(mock_auth, ble_lock_json)
+        assert lock.act_alarm_buzzer_enabled is None
+
+    def test_set_alarm_mode_encode_activity_with_buzzer(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        updated_json = deepcopy(wifi_lock_json)
+        updated_json["attributes"]["alarmSelection"] = 1
+        updated_json["attributes"]["alarmSensitivity"] = 2
+        updated_json["attributes"]["actAlarmBuzzerEnabled"] = 1
+        mock_auth.request.return_value = Mock(json=Mock(return_value=updated_json))
+
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        lock.set_alarm_mode(AlarmMode.LOCK_UNLOCK, sensitivity=2, buzzer_enabled=True)
+
+        mock_auth.request.assert_called_once_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={
+                "attributes": {
+                    "alarmSelection": 1,
+                    "alarmSensitivity": 2,
+                    "actAlarmBuzzerEnabled": 1,
+                }
+            },
+        )
+        assert lock.alarm_mode is AlarmMode.LOCK_UNLOCK
+        assert lock.alarm_sensitivity == 2
+        assert lock.act_alarm_buzzer_enabled is True
+
+    def test_set_alarm_mode_selene_forced_entry_toggle(
+        self, mock_auth: Mock, wifi_lock_json: dict[str, Any]
+    ) -> None:
+        wifi_lock_json["devicetypeId"] = "sselsecwifi"
+        mock_auth.request.return_value = Mock(json=Mock(return_value=wifi_lock_json))
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+
+        lock.set_alarm_mode(AlarmMode.FORCED_ENTRY)
+        mock_auth.request.assert_called_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={
+                "attributes": {
+                    "alarmSelection": 3,
+                    "alarmSensitivity": 3,
+                    "actAlarmBuzzerEnabled": 0,
+                }
+            },
+        )
+
+        lock.set_alarm_mode(AlarmMode.DISABLED)
+        mock_auth.request.assert_called_with(
+            "put",
+            "devices/__wifi_uuid__",
+            json={
+                "attributes": {
+                    "alarmSelection": 0,
+                    "alarmSensitivity": -1,
+                    "actAlarmBuzzerEnabled": 0,
+                }
+            },
+        )
+
+    def test_set_alarm_mode_sense_omits_buzzer(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        mock_auth.request.return_value = Mock(json=Mock(return_value=ble_lock_json))
+        lock = Lock.from_json(mock_auth, ble_lock_json)
+
+        lock.set_alarm_mode(AlarmMode.FORCED_ENTRY, sensitivity=4)
+        mock_auth.request.assert_called_with(
+            "put",
+            "devices/__ble_uuid__",
+            json={"attributes": {"alarmSelection": 3, "alarmSensitivity": 4}},
+        )
+
+        lock.set_alarm_mode(AlarmMode.DISABLED, sensitivity=-1)
+        mock_auth.request.assert_called_with(
+            "put",
+            "devices/__ble_uuid__",
+            json={"attributes": {"alarmSelection": 0, "alarmSensitivity": -1}},
+        )
+
+    def test_set_alarm_mode_validation(
+        self, mock_auth: Mock, wifi_lock: Lock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        ble_lock = Lock.from_json(mock_auth, ble_lock_json)
+        with pytest.raises(TypeError, match="AlarmMode"):
+            wifi_lock.set_alarm_mode(1)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="UNKNOWN"):
+            wifi_lock.set_alarm_mode(AlarmMode.UNKNOWN)
+        with pytest.raises(TypeError, match="buzzer_enabled"):
+            wifi_lock.set_alarm_mode(
+                AlarmMode.LOCK_UNLOCK,
+                buzzer_enabled=1,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="disabling"):
+            wifi_lock.set_alarm_mode(AlarmMode.DISABLED, sensitivity=3)
+        with pytest.raises(ValueError, match="between 1 and 5"):
+            wifi_lock.set_alarm_mode(AlarmMode.FORCED_ENTRY, sensitivity=0)
+        with pytest.raises(ValueError, match="between 1 and 5"):
+            wifi_lock.set_alarm_mode(AlarmMode.FORCED_ENTRY, sensitivity=6)
+        with pytest.raises(ValueError, match="between 1 and 5"):
+            wifi_lock.set_alarm_mode(AlarmMode.FORCED_ENTRY, sensitivity=True)
+        with pytest.raises(ValueError, match="Sense"):
+            ble_lock.set_alarm_mode(AlarmMode.LOCK_UNLOCK, buzzer_enabled=False)
+        with pytest.raises(ValueError, match="LOCK_UNLOCK"):
+            wifi_lock.set_alarm_mode(AlarmMode.FORCED_ENTRY, buzzer_enabled=True)
+        with pytest.raises(ValueError, match="LOCK_UNLOCK"):
+            wifi_lock.set_alarm_mode(AlarmMode.DISABLED, buzzer_enabled=True)
+        mock_auth.request.assert_not_called()

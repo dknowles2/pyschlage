@@ -129,6 +129,7 @@ class LockAttributesJson(TypedDict, total=False):
     dualDoorComm: DualDoorCommJson | None
     alarmSelection: int
     alarmSensitivity: int
+    actAlarmBuzzerEnabled: int
     opMode: int
     maxSchedule: str | int | None
     scheduleParams: list[ScheduleParamJson] | None

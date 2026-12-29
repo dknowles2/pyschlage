@@ -30,6 +30,12 @@ class Setting(Enum):
     AUTO_LOCK_TIME = "auto_lock_time"
     """Seconds without activity before the lock locks itself."""
 
+    ALARM_SELECTION = "alarm_mode"
+    """The event that starts the built-in alarm of the lock."""
+
+    ALARM_SENSITIVITY = "alarm_sensitivity"
+    """The sensitivity of the built-in alarm of the lock."""
+
 
 class LockBackend(Protocol):
     """How the library connects to a lock to change it.
@@ -73,6 +79,8 @@ _CLOUD_ATTRIBUTES = {
     Setting.BEEPER_ENABLED: "beeperEnabled",
     Setting.LOCK_AND_LEAVE_ENABLED: "lockAndLeaveEnabled",
     Setting.AUTO_LOCK_TIME: "autoLockTime",
+    Setting.ALARM_SELECTION: "alarmSelection",
+    Setting.ALARM_SENSITIVITY: "alarmSensitivity",
 }
 
 

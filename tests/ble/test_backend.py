@@ -466,6 +466,8 @@ class TestBleBackend:
             (Setting.LOCK_AND_LEAVE_ENABLED, 1, 12, "lock_and_leave_enabled", True),
             (Setting.AUTO_LOCK_TIME, 15, 4, "auto_lock_time", 15),
             (Setting.BEEPER_ENABLED, True, 2, "beeper_enabled", True),
+            (Setting.ALARM_SELECTION, 3, 8, "alarm_mode", AlarmMode.FORCED_ENTRY),
+            (Setting.ALARM_SENSITIVITY, 2, 10, "alarm_sensitivity", 2),
         ],
     )
     async def test_set_setting(

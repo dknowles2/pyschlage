@@ -298,7 +298,7 @@ These are the `attributes` keys that the app reads, and the
 | Attribute | Type | `Lock` field |
 | --- | --- | --- |
 | `accessCodeLength` | int | `access_code_length` |
-| `actAlarmBuzzerEnabled` | int (bool) | — |
+| `actAlarmBuzzerEnabled` | int (bool; `-1` when unsupported) | `act_alarm_buzzer_enabled` |
 | `alarmSelection` | `AlarmState` enum | `alarm_mode` |
 | `alarmSensitivity` | int | `alarm_sensitivity` |
 | `autoLockTime` | int seconds | `auto_lock_time` |
@@ -406,6 +406,38 @@ LockMode         0 UNKNOWN, 1 SCHLAGE, 2 HOMEKIT, 3 SIMULTANEOUS
 
 `pyschlage` maps `LOCKED` and `DEADLOCKED` to locked, `UNLOCKED` and
 `PASSAGE_MODE` to unlocked, and `JAMMED` and `MOTOR_JAMMED` to jammed.
+
+#### Built-in alarm configuration
+
+Verified from Schlage Home 8.2.0 (`BuiltInAlarmSettingsPresenter`,
+`UpdateBuiltInAlarmForceDoorUseCase`, `LockAction`, `SenseRemoteDeviceService`,
+`BleSaveSettings`).
+
+Cloud writes send `PUT devices/{deviceId}` with `attributes`:
+
+- `alarmSelection`: `AlarmState` integer (`0` disabled, `1` activity /
+  `LOCK_UNLOCK`, `2` tamper, `3` forced entry).
+- `alarmSensitivity`: `1` (highest sensitivity) through `5` (lowest
+  sensitivity), or `-1` when `alarmSelection` is `0` (`DISABLED`). Note that
+  the Android UI slider inverts `1..5` to `5..1` for display; the wire value is
+  `1` = high, `5` = low, with default `3` (medium).
+- `actAlarmBuzzerEnabled`: int bool (`0`/`1`; `-1` or absent when unsupported).
+  Omitted on Schlage Sense (`be479`) locks (`LockAction` calls the 2-arg
+  `saveAlarmSettings`). Non-Sense locks always include it: `1` only when
+  `alarmSelection` is `1` (`LOCK_UNLOCK`) and the buzzer is enabled, and `0`
+  for all other modes (including `DISABLED` and `FORCED_ENTRY`).
+- Selene forced-entry toggle (`UpdateBuiltInAlarmForceDoorUseCase`): enables
+  with `alarmSelection: 3`, `alarmSensitivity: 3`, `actAlarmBuzzerEnabled: 0`;
+  disables with `alarmSelection: 0`, `alarmSensitivity: -1`,
+  `actAlarmBuzzerEnabled: 0`.
+
+Over Bluetooth LE, `BleSaveSettings` writes `TRAIT_LOCK_CONFIG` (trait `5`)
+attribute `8` (`ALARM_SELECTION`) and, when the alarm is not disabled,
+attribute `10` (`ALARM_SENSITIVITY`). `BleSaveSettings` does not write
+`actAlarmBuzzerEnabled` over BLE. `pyschlage` exposes cloud writes as
+`Lock.set_alarm_mode()` (sync) and `pyschlage.aio.Schlage.set_alarm_mode()`
+(async), and BLE writes via `BleBackend.set_setting()` with
+`Setting.ALARM_SELECTION` and `Setting.ALARM_SENSITIVITY`.
 `UNKNOWN`, `INVALID` and a missing `lockState` give `None` for `is_locked`
 and `is_jammed`.
 

@@ -11,7 +11,7 @@ without the cloud service.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import (
     AbstractAsyncContextManager,
     asynccontextmanager,
@@ -53,10 +53,12 @@ _LINK_CHECK_INTERVAL = 0.25
 
 # For each setting: the attribute of the lock config trait that it is written
 # to, and the type of the related field on a snapshot.
-_BLE_ATTRIBUTES = {
+_BLE_ATTRIBUTES: dict[Setting, tuple[int, Callable[[int], Any]]] = {
     Setting.BEEPER_ENABLED: (uweave.BEEPER_ENABLED[1], bool),
     Setting.LOCK_AND_LEAVE_ENABLED: (uweave.LOCK_AND_LEAVE_ENABLED[1], bool),
     Setting.AUTO_LOCK_TIME: (uweave.AUTO_LOCK_TIME[1], int),
+    Setting.ALARM_SELECTION: (uweave.ALARM_SELECTION[1], AlarmMode),
+    Setting.ALARM_SENSITIVITY: (uweave.ALARM_SENSITIVITY[1], int),
 }
 
 

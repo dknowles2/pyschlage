@@ -14,7 +14,7 @@ import aiohttp
 from .. import request
 from ..auth import Auth
 from ..credential import DEFAULT_CREDENTIAL_LIMIT, extract_credential_id
-from ..device import AsyncCommandResponse
+from ..device import AlarmMode, AsyncCommandResponse
 from ..exceptions import UnknownError
 from ..firmware import (
     Firmware,
@@ -27,6 +27,7 @@ from ..invitation import invitation_to_json, parse_accepted_invitation
 from ..lock import (
     LockSchedule,
     access_code_limit,
+    alarm_mode_attributes,
     check_command_error,
     dual_door_config_to_bitmask,
     link_lock_to_bridge_request,
@@ -482,6 +483,55 @@ class Schlage:
         return await self._backend.set_setting(
             lock, Setting.AUTO_LOCK_TIME, auto_lock_time
         )
+
+    async def set_alarm_mode(
+        self,
+        lock: Lock,
+        mode: AlarmMode,
+        sensitivity: int | None = None,
+        buzzer_enabled: bool | None = None,
+    ) -> Lock:
+        """Sets the built-in alarm mode, sensitivity, and activity buzzer.
+
+        Sends ``PUT devices/{deviceId}`` with ``alarmSelection``,
+        ``alarmSensitivity``, and (on non-Sense locks)
+        ``actAlarmBuzzerEnabled``, and returns the updated lock snapshot. For
+        Selene locks, enable the forced-entry alarm with
+        ``mode=AlarmMode.FORCED_ENTRY`` (defaults to sensitivity ``3`` and
+        buzzer off) and disable it with ``mode=AlarmMode.DISABLED``.
+
+        :param lock: The lock to modify.
+        :type lock: pyschlage.aio.Lock
+        :param mode: The alarm mode to set. Cannot be ``AlarmMode.UNKNOWN``.
+        :type mode: pyschlage.device.AlarmMode
+        :param sensitivity: Sensitivity level from ``1`` (highest) to ``5``
+            (lowest). Defaults to ``3`` for armed modes and sends ``-1`` when
+            ``mode`` is ``AlarmMode.DISABLED``.
+        :type sensitivity: int | None
+        :param buzzer_enabled: Whether the lock beeps when the activity alarm
+            triggers. Only valid as ``True`` with ``AlarmMode.LOCK_UNLOCK`` on
+            non-Sense locks; must be ``None`` on Schlage Sense (``be479``)
+            locks.
+        :type buzzer_enabled: bool | None
+        :rtype: pyschlage.aio.Lock
+        :raise TypeError: When ``mode`` is not an :class:`AlarmMode` or
+            ``buzzer_enabled`` is not a ``bool`` or ``None``.
+        :raise ValueError: When ``mode`` is ``AlarmMode.UNKNOWN``,
+            ``sensitivity`` is out of range, or ``buzzer_enabled`` is invalid
+            for this lock or mode.
+        :raise pyschlage.exceptions.NotAuthorizedError: When authentication fails.
+        :raise pyschlage.exceptions.UnknownError: On other errors.
+        """
+        attrs = alarm_mode_attributes(
+            mode,
+            sensitivity=sensitivity,
+            buzzer_enabled=buzzer_enabled,
+            device_type=lock.device_type,
+        )
+        resp = await self._transport.send(
+            request.put_lock_attributes(lock.device_id, attrs)
+        )
+        return lock.refreshed(resp)
 
     async def set_schedules(
         self, lock: Lock, schedules: Sequence[LockSchedule]
