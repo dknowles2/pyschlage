@@ -14,6 +14,7 @@ from ..device import (
     AlarmMode,
     BatteryState,
     DoorState,
+    LockState,
     OperatingMode,
 )
 from ..lock import (
@@ -90,8 +91,25 @@ class Lock:
     lock is unavailable.
     """
 
+    lock_state: LockState | None = None
+    """The raw lock state reported by the lock, or None if unavailable.
+
+    Exposes states such as :attr:`~pyschlage.device.LockState.DEADLOCKED`,
+    :attr:`~pyschlage.device.LockState.PASSAGE_MODE`, and
+    :attr:`~pyschlage.device.LockState.MOTOR_JAMMED` that :attr:`is_locked`
+    and :attr:`is_jammed` collapse into booleans. Unrecognized integer values
+    map to :attr:`~pyschlage.device.LockState.UNKNOWN`.
+    """
+
     lock_state_metadata: LockStateMetadata | None = None
     """Metadata about the current lock state."""
+
+    last_talked_time: datetime.datetime | None = None
+    """UTC timestamp of the last communication reported by the cloud, or None.
+
+    Parsed from ``attributes.lastTalkedTime`` (which the cloud may return as an
+    ISO-8601 string or a single-element list of strings).
+    """
 
     beeper_enabled: bool = False
     """Whether the keypress beep is enabled."""

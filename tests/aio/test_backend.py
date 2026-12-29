@@ -92,6 +92,7 @@ class TestCloudBackend:
         # The state that the lock reported in its reply, not the requested state.
         assert lock.is_locked is False
         assert lock.is_jammed is False
+        assert lock.lock_state == 0
         assert transport.request == request.change_lock_state(
             "__ble_uuid__", cat="abcdef", user_id=USER_ID, lock_state=0
         )

@@ -14,7 +14,7 @@ from typing import Any, TypedDict, TypeVar, cast
 from . import payload, request
 from .auth import Auth
 from .code import AccessCode, DaysOfWeek
-from .common import redact, send
+from .common import fromisoformat, redact, send
 from .credential import (
     DEFAULT_CREDENTIAL_LIMIT,
     Credential,
@@ -521,7 +521,9 @@ class LockFields(TypedDict):
     battery_voltage: int | None
     is_locked: bool | None
     is_jammed: bool | None
+    lock_state: LockState | None
     lock_state_metadata: LockStateMetadata | None
+    last_talked_time: datetime.datetime | None
     beeper_enabled: bool
     lock_and_leave_enabled: bool
     auto_lock_time: int
@@ -662,6 +664,29 @@ def _parse_timezone(
     ):
         return None
     return datetime.timezone(datetime.timedelta(minutes=15 * quarter_hours))
+
+
+def _parse_last_talked_time(raw: Any) -> datetime.datetime | None:
+    """Parses ``attributes.lastTalkedTime`` into a UTC-aware datetime or None.
+
+    In Schlage Home 8.2.0, ``lastTalkedTime`` uses ``StringOrArrayElement``,
+    so the cloud may send either an ISO-8601 string or a single-element list
+    of strings. Unparseable, empty, or non-string values return ``None``.
+    """
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = fromisoformat(stripped)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=datetime.UTC)
+    return parsed.astimezone(datetime.UTC)
 
 
 def _parse_act_alarm_buzzer(raw: Any) -> bool | None:
@@ -978,7 +1003,8 @@ def lock_fields(json: payload.LockJson) -> LockFields:
     """
     attributes = json["attributes"]
 
-    is_locked, is_jammed = lock_state_booleans(attributes.get("lockState"))
+    raw_lock_state = attributes.get("lockState")
+    is_locked, is_jammed = lock_state_booleans(raw_lock_state)
 
     lock_state_metadata = None
     if "lockStateMetadata" in attributes:
@@ -1030,7 +1056,9 @@ def lock_fields(json: payload.LockJson) -> LockFields:
         "battery_voltage": (attributes.get("diagnostics") or {}).get("noLoadVoltage"),
         "is_locked": is_locked,
         "is_jammed": is_jammed,
+        "lock_state": _enum_or_none(LockState, raw_lock_state),
         "lock_state_metadata": lock_state_metadata,
+        "last_talked_time": _parse_last_talked_time(attributes.get("lastTalkedTime")),
         "beeper_enabled": attributes.get("beeperEnabled") == 1,
         "lock_and_leave_enabled": attributes.get("lockAndLeaveEnabled") == 1,
         "auto_lock_time": attributes.get("autoLockTime", 0),
@@ -1113,6 +1141,7 @@ class LockStateChange(TypedDict, total=False):
 
     is_locked: bool | None
     is_jammed: bool | None
+    lock_state: LockState | None
     battery_level: int
     alarm_mode: AlarmMode
 
@@ -1142,6 +1171,7 @@ def lock_state_change_fields(resp_json: Any) -> LockStateChange:
     if "state" in result or "lockState" in result:
         raw_state = result["state"] if "state" in result else result["lockState"]
         fields["is_locked"], fields["is_jammed"] = lock_state_booleans(raw_state)
+        fields["lock_state"] = _enum_or_none(LockState, raw_state)
     if (battery_level := result.get("batteryLevel")) is not None:
         fields["battery_level"] = battery_level
     raw_alarm = (
@@ -1249,8 +1279,25 @@ class Lock(Device):
     lock is unavailable.
     """
 
+    lock_state: LockState | None = None
+    """The raw lock state reported by the lock, or None if unavailable.
+
+    Exposes states such as :attr:`~pyschlage.device.LockState.DEADLOCKED`,
+    :attr:`~pyschlage.device.LockState.PASSAGE_MODE`, and
+    :attr:`~pyschlage.device.LockState.MOTOR_JAMMED` that :attr:`is_locked`
+    and :attr:`is_jammed` collapse into booleans. Unrecognized integer values
+    map to :attr:`~pyschlage.device.LockState.UNKNOWN`.
+    """
+
     lock_state_metadata: LockStateMetadata | None = None
     """Metadata about the current lock state."""
+
+    last_talked_time: datetime.datetime | None = None
+    """UTC timestamp of the last communication reported by the cloud, or None.
+
+    Parsed from ``attributes.lastTalkedTime`` (which the cloud may return as an
+    ISO-8601 string or a single-element list of strings).
+    """
 
     beeper_enabled: bool = False
     """Whether the keypress beep is enabled."""

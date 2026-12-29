@@ -9,7 +9,13 @@ from unittest.mock import Mock, call, patch
 import pytest
 
 from pyschlage.code import AccessCode, DaysOfWeek
-from pyschlage.device import AlarmMode, BatteryState, DoorState, OperatingMode
+from pyschlage.device import (
+    AlarmMode,
+    BatteryState,
+    DoorState,
+    LockState,
+    OperatingMode,
+)
 from pyschlage.exceptions import (
     NotAuthenticatedError,
     NotAuthorizedError,
@@ -2995,3 +3001,97 @@ class TestBuiltInAlarm:
         with pytest.raises(ValueError, match="LOCK_UNLOCK"):
             wifi_lock.set_alarm_mode(AlarmMode.DISABLED, buzzer_enabled=True)
         mock_auth.request.assert_not_called()
+
+
+class TestLockStateAndLastTalkedTime:
+    @pytest.mark.parametrize(
+        ("raw_state", "expected_enum", "expected_locked", "expected_jammed"),
+        [
+            (LockState.UNLOCKED, LockState.UNLOCKED, False, False),
+            (LockState.LOCKED, LockState.LOCKED, True, False),
+            (LockState.JAMMED, LockState.JAMMED, False, True),
+            (LockState.MOTOR_JAMMED, LockState.MOTOR_JAMMED, False, True),
+            (LockState.PASSAGE_MODE, LockState.PASSAGE_MODE, False, False),
+            (LockState.DEADLOCKED, LockState.DEADLOCKED, True, False),
+            (LockState.INVALID, LockState.INVALID, None, None),
+            (LockState.UNKNOWN, LockState.UNKNOWN, None, None),
+            (99, LockState.UNKNOWN, None, None),
+            (None, None, None, None),
+        ],
+    )
+    def test_raw_lock_state_parsing(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        raw_state: int | None,
+        expected_enum: LockState | None,
+        expected_locked: bool | None,
+        expected_jammed: bool | None,
+    ) -> None:
+        if raw_state is None:
+            wifi_lock_json["attributes"].pop("lockState", None)
+        else:
+            wifi_lock_json["attributes"]["lockState"] = int(raw_state)
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.lock_state is expected_enum
+        assert lock.is_locked is expected_locked
+        assert lock.is_jammed is expected_jammed
+
+    @pytest.mark.parametrize(
+        ("raw_time", "expected"),
+        [
+            (
+                "2022-12-20T22:46:11Z",
+                datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
+            ),
+            (
+                ["2022-12-20T22:46:11Z"],
+                datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
+            ),
+            (
+                "2022-12-20T22:46:11",
+                datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
+            ),
+            (
+                "2022-12-20T17:46:11-05:00",
+                datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC),
+            ),
+            ([], None),
+            ("", None),
+            ("   ", None),
+            ("not-a-timestamp", None),
+            (12345, None),
+            (None, None),
+        ],
+    )
+    def test_last_talked_time_parsing(
+        self,
+        mock_auth: Mock,
+        wifi_lock_json: dict[str, Any],
+        raw_time: Any,
+        expected: datetime | None,
+    ) -> None:
+        wifi_lock_json["attributes"]["lastTalkedTime"] = raw_time
+        lock = Lock.from_json(mock_auth, wifi_lock_json)
+        assert lock.last_talked_time == expected
+        if expected is not None:
+            assert lock.last_talked_time is not None
+            assert lock.last_talked_time.tzinfo is UTC
+
+    def test_ble_lock_fixture_parses_last_talked_time(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        lock = Lock.from_json(mock_auth, ble_lock_json)
+        assert lock.last_talked_time == datetime(2022, 12, 20, 22, 46, 11, tzinfo=UTC)
+
+    def test_bridged_changelockstate_updates_lock_state(
+        self, mock_auth: Mock, ble_lock_json: dict[str, Any]
+    ) -> None:
+        mock_auth.request.return_value = Mock(
+            json=Mock(return_value={"result": {"state": LockState.DEADLOCKED}})
+        )
+        lock = Lock.from_json(mock_auth, ble_lock_json)
+        lock.lock()
+        assert lock.lock_state is LockState.DEADLOCKED
+        assert lock.is_locked is True
+        assert lock.is_jammed is False

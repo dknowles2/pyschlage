@@ -29,7 +29,7 @@ from bleak.exc import BleakError
 
 from ..aio.backend import Setting
 from ..aio.lock import Lock
-from ..device import AlarmMode, BatteryState, DoorState, OperatingMode
+from ..device import AlarmMode, BatteryState, DoorState, LockState, OperatingMode
 from ..exceptions import BleSessionError, UWeaveError
 from ..lock import DualDoorConfig, lock_state_booleans
 from . import framing, uweave
@@ -133,9 +133,11 @@ def merge_lock_state(lock: Lock, report: Any) -> Lock:
 
     changes: dict[str, Any] = {}
     if uweave.REPORT_LOCK_STATE in report:
-        is_locked, is_jammed = lock_state_booleans(report[uweave.REPORT_LOCK_STATE])
+        raw_state = report[uweave.REPORT_LOCK_STATE]
+        is_locked, is_jammed = lock_state_booleans(raw_state)
         changes["is_locked"] = is_locked
         changes["is_jammed"] = is_jammed
+        changes["lock_state"] = None if raw_state is None else LockState(raw_state)
     if uweave.REPORT_BATTERY_LEVEL in report:
         changes["battery_level"] = report[uweave.REPORT_BATTERY_LEVEL]
     for key, name, enum in _REPORT_ENUMS:
@@ -294,7 +296,7 @@ class BleBackend:
 
         # A Sense BE479 can acknowledge the command without reporting the
         # bolt position. Neither pre-command flag describes the result.
-        snapshot = replace(snapshot, is_locked=None, is_jammed=None)
+        snapshot = replace(snapshot, is_locked=None, is_jammed=None, lock_state=None)
         try:
             return await self.get_state(snapshot)
         except (BleSessionError, UWeaveError):

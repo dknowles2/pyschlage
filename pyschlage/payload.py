@@ -110,6 +110,7 @@ class LockAttributesJson(TypedDict, total=False):
 
     lockState: int
     lockStateMetadata: dict[str, Any]
+    lastTalkedTime: str | list[str] | None
     batteryLevel: int
     beeperEnabled: int
     lockAndLeaveEnabled: int
