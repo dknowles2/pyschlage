@@ -62,7 +62,7 @@ def fromisoformat(dt: str) -> datetime:
 
 def redact(json: dict[Any, Any], *, allowed: list[str]) -> dict[str, Any]:
     """Returns a copy of the JSON dict with all keys not in the allowlist redacted."""
-    if len(allowed) == 1 and allowed[0] == "*":
+    if "*" in allowed:
         return deepcopy(json)
 
     allowed_here: dict[str, list[str]] = {}
@@ -78,8 +78,8 @@ def redact(json: dict[Any, Any], *, allowed: list[str]) -> dict[str, Any]:
     for k, v in json.items():
         if isinstance(v, dict):
             ret[k] = redact(v, allowed=allowed_here.get(k, []))
-        elif k in allowed_here:
-            ret[k] = v
+        elif "*" in allowed_here.get(k, []):
+            ret[k] = deepcopy(v)
         else:
             if isinstance(v, list):
                 ret[k] = ["<REDACTED>"]
