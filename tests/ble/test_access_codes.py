@@ -271,6 +271,16 @@ async def test_add_refuses_bad_digits(digits: str, message: str) -> None:
     assert lock.changes == []
 
 
+async def test_add_refuses_a_name_that_the_lock_would_cut() -> None:
+    lock = FakeSense()
+    codes = await codes_on(lock)
+    # The limit is in bytes, and "ë" has two.
+    with pytest.raises(InvalidCodeError, match="48 bytes"):
+        await codes.add(NewAccessCode("ë" + "x" * 47, "0123"))
+    assert lock.changes == []
+    assert (await codes.add(NewAccessCode("ë" + "x" * 46, "0123"))).code == "0123"
+
+
 async def test_add_refuses_a_temporary_code() -> None:
     lock = FakeSense()
     with pytest.raises(InvalidCodeError, match="temporary"):

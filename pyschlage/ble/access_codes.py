@@ -22,6 +22,9 @@ from .session import Session
 _MODEL = "BE479"
 _DEVICE_TYPE = "be479"
 
+# The lock drops the rest of a longer name.
+_MAX_NAME_BYTES = 48
+
 _NO_SCHEDULE = bytes(5)
 
 _RECORD_KEYS = {uweave.CODE_ID, uweave.CODE_NAME, uweave.CODE_VALUE}
@@ -158,7 +161,8 @@ class SenseAccessCodes:
         :raise pyschlage.exceptions.InvalidCodeError: When the code is not
             digits only, does not have the number of digits that the lock
             uses, or has the same digits as another code. Also when the
-            schedule is a :class:`~pyschlage.code.TemporarySchedule`.
+            name is longer than 48 bytes in UTF-8, or the schedule is a
+            :class:`~pyschlage.code.TemporarySchedule`.
         :raise pyschlage.exceptions.BleSessionError: When the session is not
             open or the connection fails, the lock is not a BE479, or the lock
             accepted the code but it could not be confirmed.
@@ -168,6 +172,8 @@ class SenseAccessCodes:
             # A BE479 accepts the dates but does not keep them. The code could
             # then work at all times.
             raise InvalidCodeError("A Sense BE479 does not support temporary codes")
+        if len(code.name.encode()) > _MAX_NAME_BYTES:
+            raise InvalidCodeError(f"Name must be at most {_MAX_NAME_BYTES} bytes long")
         json = code.to_json() | {"accesscodeId": str(uuid.uuid4())}
         record = _to_record(json)
         async with self._turn:

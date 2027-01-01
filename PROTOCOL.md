@@ -2341,6 +2341,9 @@ correctly. Its key `10` was `1` for each record but the last, so it is a flag
 and not a count. We also added and deleted codes, and the other 11 codes did
 not change.
 
+A BE479CEN619 keeps 48 bytes of a name, in UTF-8. It accepted a name of 51 bytes
+but cut it to 48. It kept a name of 48 bytes in full.
+
 Thus, **the lock stores the friendly name**. The cloud does not add it. The
 app writes keys 6 and 7 only when an activation and an expiration are both
 set. To delete one code, you send the value of the code, not its UUID.
