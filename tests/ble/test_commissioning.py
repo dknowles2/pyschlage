@@ -328,3 +328,23 @@ async def test_resume_claim_save_order(channel: AsyncMock, fail: bool) -> None:
                 call(uweave.encode_request(24, 4), request_id=4),
                 call(uweave.encode_request(25, 5, {0: b"x"}), request_id=5),
             ]
+
+
+async def test_unsaved_owner_token_is_never_confirmed() -> None:
+    session = AsyncMock(spec=Session)
+    session.call.side_effect = [{0: b"x"}]
+    save = AsyncMock(side_effect=OSError("storage"))
+    with pytest.raises(OSError, match="storage"):
+        await commissioning._claim(session, Pairing("claiming", "00", "01"), save)
+    save.assert_awaited_once_with(Pairing("claiming", "00", "01", b"x".hex()))
+    session.call.assert_awaited_once_with(uweave.encode_request(24, 4), request_id=4)
+
+
+async def test_owner_token_survives_a_lost_confirmation() -> None:
+    session = AsyncMock(spec=Session)
+    session.call.side_effect = [{0: b"x"}, TimeoutError]
+    save = AsyncMock()
+    with pytest.raises(TimeoutError):
+        await commissioning._claim(session, Pairing("claiming", "00", "01"), save)
+    assert session.call.await_count == 2
+    save.assert_awaited_once_with(Pairing("claiming", "00", "01", b"x".hex()))

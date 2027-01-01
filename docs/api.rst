@@ -353,6 +353,11 @@ contains the credentials needed by ``read_state``.
 ``owner_cat`` is the permanent access token. The lock can stop accepting
 ``cat`` after setup, so use ``cat`` only to claim ownership.
 
+Checkpoints saved by 2026.12.1 or earlier have an empty ``owner_cat``, even at
+the ``ready`` stage, and ``read_state`` cannot use them. The token cannot be
+recovered. Reset the lock to factory settings, which erases its access codes,
+then call ``setup`` with no saved checkpoint.
+
 If the lock reports an error, its code is available on ``UWeaveError.code``.
 After an error or timeout, reload the checkpoint. A ``pairing`` or ``claiming``
 checkpoint means that the result of the write was not saved. Neither
