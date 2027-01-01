@@ -286,9 +286,14 @@ async def test_claim_requires_token_and_confirmation(
 ) -> None:
     session = AsyncMock(spec=Session)
     session.call.side_effect = [{0: token}, confirmation]
+    save = AsyncMock()
     with pytest.raises(BleSessionError, match="missing ownership"):
-        await commissioning._claim(session, Pairing("paired"), AsyncMock())
+        await commissioning._claim(session, Pairing("paired"), save)
     assert session.call.await_count == (2 if confirmation is None else 1)
+    if confirmation is None:
+        save.assert_awaited_once_with(Pairing("claiming", owner_cat=token.hex()))
+    else:
+        save.assert_not_awaited()
 
 
 @pytest.mark.parametrize("fail", [False, True])
