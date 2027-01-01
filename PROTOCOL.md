@@ -1644,6 +1644,19 @@ A fresh connection was opened with the tokens issued by the lock. Ownership
 was claimed and confirmed (APIs `24` and `25`). The saved tokens were then
 used to reconnect and read the bolt position.
 
+**Local pairing gives two CATs.** Pairing confirm (API `3`) returns the first
+one. The ownership claim (API `24`) returns the second one, and API `25`
+confirms it. In libuweave, the key for the first CAT is in memory only
+(`ephemeral_pairing_key`), and the key for the second CAT is in storage
+(`client_authorization_key`). Thus, the first CAT uses auth mode `1`, and the
+second CAT uses auth mode `2`.
+
+A BE479 with firmware 4.31.0 stopped accepting the first CAT three days after
+it was paired. The step 1 flag was `44`. The same lock then accepted the
+second CAT in mode `2`, without a new CAT from the cloud, and returned its
+bolt position. We did not find out what made the lock stop accepting the first
+CAT. In libuweave, a restart of the lock has this effect.
+
 **Minting a fresh CAT** remains untested. The flag at byte 4 of the step 1
 reply was `0` on every attempt against both Encode models. Access codes and
 logs are not implemented over Bluetooth.
@@ -1915,7 +1928,7 @@ The app does not interpret the flag byte. `response[4]` occurs exactly two
 times, both in `checkNZRV`. The app compares it with zero, and then writes it
 without changes as the first byte of the `catStar` request. A value that is
 not zero means "get a new CAT". We do not know what the different values
-mean. We have only seen `0`.
+mean. We have seen `0` on the Encode models and `44` on a BE479.
 
 **3. Session key derivation**: the reply of the lock to step 2 must be equal
 to `hmac_tag(2)`. The reply is only the 16-byte tag, with nothing else.

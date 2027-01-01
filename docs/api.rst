@@ -314,7 +314,7 @@ returns. Only one setup operation may run per lock.
     from contextlib import asynccontextmanager, suppress
 
     from bleak import BleakClient
-    from pyschlage.ble import AuthMode, GattChannel, Session, commission
+    from pyschlage.ble import GattChannel, Session, commission
 
     @asynccontextmanager
     async def open_channel(device):
@@ -343,12 +343,15 @@ returns. Only one setup operation may run per lock.
     async def read_state(device, owner):
         async with open_channel(device) as channel:
             session = Session(channel)
-            await session.open(owner.sat, owner.cat, auth_mode=AuthMode.PAIRING)
+            await session.open(owner.sat, owner.owner_cat)
             return await session.read_lock_state()
 
 The programming code is required only for the first call. A ``paired``
 checkpoint allows the ownership claim to be resumed. A ``ready`` checkpoint
 contains the credentials needed by ``read_state``.
+
+``owner_cat`` is the permanent access token. The lock can stop accepting
+``cat`` after setup, so use ``cat`` only to claim ownership.
 
 If the lock reports an error, its code is available on ``UWeaveError.code``.
 After an error or timeout, reload the checkpoint. A ``pairing`` or ``claiming``

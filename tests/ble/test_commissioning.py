@@ -287,7 +287,7 @@ async def test_claim_requires_token_and_confirmation(
     session = AsyncMock(spec=Session)
     session.call.side_effect = [{0: token}, confirmation]
     with pytest.raises(BleSessionError, match="missing ownership"):
-        await commissioning._claim(session, Pairing("paired"), unexpected_save)
+        await commissioning._claim(session, Pairing("paired"), AsyncMock())
     assert session.call.await_count == (2 if confirmation is None else 1)
 
 
@@ -303,7 +303,8 @@ async def test_resume_claim_save_order(channel: AsyncMock, fail: bool) -> None:
             session.open.assert_awaited_once_with(
                 paired.sat, paired.cat, auth_mode=AuthMode.PAIRING
             )
-            assert session.call.await_count == (0 if value.stage == "claiming" else 2)
+            # The owner token must be stored before the lock commits to it.
+            assert session.call.await_count == len(saved)
             if fail:
                 raise OSError("storage")
             saved.append(value)
@@ -317,8 +318,12 @@ async def test_resume_claim_save_order(channel: AsyncMock, fail: bool) -> None:
             session.call.assert_not_awaited()
         else:
             result = await commission(connect, save, saved=paired)
-            assert result == Pairing("ready", paired.sat, paired.cat)
-            assert saved == [Pairing("claiming", paired.sat, paired.cat), result]
+            assert result == Pairing("ready", paired.sat, paired.cat, b"x".hex())
+            assert saved == [
+                Pairing("claiming", paired.sat, paired.cat),
+                Pairing("claiming", paired.sat, paired.cat, b"x".hex()),
+                result,
+            ]
             assert session.call.await_args_list == [
                 call(uweave.encode_request(24, 4), request_id=4),
                 call(uweave.encode_request(25, 5, {0: b"x"}), request_id=5),

@@ -52,7 +52,17 @@ class Pairing:
     """Hex session token issued by the lock after pairing."""
 
     cat: str = ""
-    """Hex access token issued by the lock after pairing."""
+    """Hex access token issued by the lock after pairing.
+
+    Use it only to claim ownership. The lock can stop accepting it later.
+    """
+
+    owner_cat: str = ""
+    """Hex access token issued by the lock for the ownership claim.
+
+    Use it with :attr:`pyschlage.ble.AuthMode.TOKEN` for each later session.
+    It is empty in a checkpoint saved before this field existed.
+    """
 
 
 _Save = Callable[[Pairing], Awaitable[None]]
@@ -188,12 +198,16 @@ async def _claim(session: Session, paired: Pairing, save: _Save) -> Pairing:
     token = result.get(0) if isinstance(result, dict) else None
     if not isinstance(token, bytes) or not 0 < len(token) <= _MAX_TOKEN_LEN:
         raise BleSessionError("missing ownership token")
+    # Save the token before the lock makes it permanent. If the confirmation
+    # reply is lost, this is the only copy.
+    claiming = replace(paired, stage="claiming", owner_cat=token.hex())
+    await save(claiming)
     reply = await session.call(
         uweave.encode_request(_API_CLAIM_CONFIRM, 5, {0: token}), request_id=5
     )
     if not isinstance(reply, dict):
         raise BleSessionError("missing ownership confirmation")
-    ready = replace(paired, stage="ready")
+    ready = replace(claiming, stage="ready")
     await save(ready)
     return ready
 
