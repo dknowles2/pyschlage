@@ -261,7 +261,8 @@ class BleBackend:
 
     This class has only the operations that the lock itself can do. The cloud
     service keeps access codes, logs, users and notifications. Use
-    :class:`pyschlage.aio.Schlage` for those.
+    :class:`pyschlage.aio.Schlage` for those. For the access codes of a Sense
+    BE479, use :class:`SenseAccessCodes`.
     """
 
     def __init__(self, session: Session, user_id: str) -> None:

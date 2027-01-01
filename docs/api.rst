@@ -215,8 +215,10 @@ The backend connects to the lock to change it. The library can use the cloud
 service or a direct Bluetooth LE connection. Both backends take and return
 snapshots, so the result does not show which backend was used. A backend has
 only the operations that all backends can do. Access codes, logs, users,
-notifications and maintenance commands are available only from the cloud, so
-they are on :class:`Schlage <pyschlage.aio.Schlage>`.
+notifications and maintenance commands are not among them, so they are on
+:class:`Schlage <pyschlage.aio.Schlage>`. Only a Sense BE479 also has its access
+codes available over Bluetooth, with
+:class:`SenseAccessCodes <pyschlage.ble.SenseAccessCodes>`.
 
 .. autoclass:: pyschlage.aio.LockBackend
    :members:

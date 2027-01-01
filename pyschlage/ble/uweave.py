@@ -123,10 +123,10 @@ the same id reads the lock state (:data:`METHOD_READ_LOCK_STATE`).
 METHOD_GET = 4
 """Method that reads an attribute of a trait, on all traits except one.
 
-It does not read on :data:`TRAIT_ACCESS_CODE`. On two locks, this id with
-attribute 0 added an access code, so on that trait it writes. On each trait
-where we sent it intentionally, it read the attribute. That does not prove
-that it reads on all traits.
+On :data:`TRAIT_ACCESS_CODE` only the attribute decides what a call does. This
+id reads a code with attribute 5, but on two locks it added a code with
+attribute 0. On each other trait where we sent it intentionally, it read the
+attribute. That does not prove that it reads on all traits.
 """
 
 METHOD_5 = 5
@@ -168,8 +168,8 @@ add more unless you have a good reason.
    found this in the lock's event log, because all the replies looked like
    reads.
 
-   ``METHOD_GET`` is not a read on this trait. Both added codes occurred
-   after that method with attribute 0. These are the calls from the Android
+   ``METHOD_GET`` does not make a call a read on this trait. Both added codes
+   occurred after that method with attribute 0. These are the calls from the Android
    app. Know them, and do not send them to other models:
 
    .. code-block:: text

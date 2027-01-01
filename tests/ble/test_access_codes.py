@@ -59,6 +59,8 @@ class FakeSense(FakeLock):
         self.changes: list[int] = []
         self.fail_reads_after_change = False
         self.ignore_changes = False
+        self.refuse_changes = False
+        self.empty_reply: dict[int, Any] = {}
 
     async def write(self, record: bytes) -> None:
         if self._key:
@@ -76,9 +78,11 @@ class FakeSense(FakeLock):
             self._to_lock = counter
 
     def _answer(self, params: dict[int, Any]) -> dict[int, Any]:
-        if self.fail_reads_after_change and self.changes:
+        failed = self.fail_reads_after_change and bool(self.changes)
+        result = self._result(params)
+        if failed or (self.refuse_changes and params[1] in (0, 1)):
             return {1: 8, 2: 3, 3: {4: 7}}
-        return {1: 8, 2: 3, 17: {17: self._result(params)}}
+        return {1: 8, 2: 3, 17: {17: result}}
 
     def _result(self, params: dict[int, Any]) -> Any:
         match (params[0], params[1]):
@@ -97,12 +101,13 @@ class FakeSense(FakeLock):
                     self.records.append(params[2])
             case (4, 1):
                 self.changes.append(1)
-                self.records = [r for r in self.records if r[2] != params[2][2]]
+                if not self.ignore_changes:
+                    self.records = [r for r in self.records if r[2] != params[2][2]]
         return {}
 
     def _next(self) -> Any:
         if not self.records:
-            return {}
+            return self.empty_reply
         record = self.records[self.position]
         if not isinstance(record, dict):
             return record
@@ -151,8 +156,11 @@ async def test_reads_the_dates_of_a_code() -> None:
     assert (await (await codes_on(lock)).get_all())[0].schedule == WEEKEND
 
 
-async def test_reads_a_lock_without_codes() -> None:
-    assert await (await codes_on(FakeSense())).get_all() == []
+@pytest.mark.parametrize("reply", [{}, {4: 0}, {10: 0}])
+async def test_reads_a_lock_without_codes(reply: dict[int, Any]) -> None:
+    lock = FakeSense()
+    lock.empty_reply = reply
+    assert await (await codes_on(lock)).get_all() == []
 
 
 async def test_reads_at_the_same_time_do_not_share_the_position() -> None:
@@ -190,9 +198,16 @@ async def test_refuses_a_bad_code_length(length: Any) -> None:
     "record",
     [
         7,
+        {10: 1},
+        {1: "Ann", 2: 4271, 3: ALL_DAY, 4: bytes(5), 5: 0},
         {0: b"short", 1: "Ann", 2: 4271, 3: ALL_DAY, 4: bytes(5), 5: 0},
         {0: bytes(16), 1: "Ann", 2: 4271, 4: bytes(5), 5: 0},
-        {0: bytes(16), 1: "Ann", 2: None, 3: ALL_DAY, 4: bytes(5), 5: 0},
+        stored(1, "Ann", 4271) | {0: "sixteen letters."},
+        stored(1, "Ann", 4271) | {1: None},
+        stored(1, "Ann", 4271) | {2: "4271"},
+        stored(1, "Ann", 4271) | {2: 4271.5},
+        stored(1, "Ann", -4271),
+        stored(1, "Ann", 4271, _7=2**80),
         {0: bytes(16), 1: "Ann", 2: 4271, 3: b"\x00", 4: bytes(5), 5: 0},
     ],
 )
@@ -214,6 +229,7 @@ async def test_stops_when_the_lock_repeats_a_code() -> None:
         None,
         WEEKDAYS,
         MultiRecurringSchedule(WEEKDAYS, SUNDAY),
+        MultiRecurringSchedule(RecurringSchedule(), SUNDAY),
     ],
 )
 async def test_add(schedule: Any) -> None:
@@ -272,6 +288,15 @@ async def test_delete_uses_the_digits_that_the_lock_has_now() -> None:
     assert lock.records == [stored(2, "Bob", 42)]
 
 
+async def test_delete_refuses_digits_that_two_codes_have() -> None:
+    lock = FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 42))
+    codes = await codes_on(lock)
+    ann = (await codes.get_all())[0]
+    with pytest.raises(BleSessionError, match="same digits"):
+        await codes.delete(ann)
+    assert lock.changes == []
+
+
 async def test_delete_ignores_a_code_that_is_gone() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     codes = await codes_on(lock)
@@ -292,15 +317,22 @@ async def test_reports_a_change_that_cannot_be_confirmed() -> None:
 async def test_reports_a_change_that_did_not_happen() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     lock.ignore_changes = True
+    codes = await codes_on(lock)
+    ann = (await codes.get_all())[0]
     with pytest.raises(BleSessionError, match="not as expected"):
-        await (await codes_on(lock)).add(NewAccessCode("Bob", "0123"))
+        await codes.add(NewAccessCode("Bob", "0123"))
+    with pytest.raises(BleSessionError, match="not as expected"):
+        await codes.delete(ann)
+    assert lock.changes == [0, 1]
 
 
 async def test_a_refused_change_raises_the_error_of_the_lock() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
+    lock.refuse_changes = True
     codes = await codes_on(lock)
-    code = (await codes.get_all())[0]
-    lock.changes = [0]
-    lock.fail_reads_after_change = True
+    ann = (await codes.get_all())[0]
     with pytest.raises(UWeaveError):
-        await codes.delete(code)
+        await codes.add(NewAccessCode("Bob", "0123"))
+    with pytest.raises(UWeaveError):
+        await codes.delete(ann)
+    assert lock.changes == [0, 1]

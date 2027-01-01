@@ -1648,11 +1648,12 @@ used to reconnect and read the bolt position.
 reply was `0` on every attempt against both Encode models. Access codes over
 Bluetooth are implemented only for a BE479. Logs are not implemented.
 
-**We read access codes over Bluetooth on one model. The rest of that trait
+**We read access codes over Bluetooth on two models. The rest of that trait
 is dangerous.** We read two real records from a BE499WB2, with all field ids
-present. Four of the six attributes of the trait write. One of them deletes
-all codes on the lock. The method that you send seems to have no effect.
-Our tests on this trait deleted all codes on a lock. Read
+present. We read 11 records from a BE479CEN619, without field ids `6` and `7`.
+Four of the six attributes of the trait write. One of them deletes all codes on
+the lock. The method that you send seems to have no effect. Our tests on this
+trait deleted all codes on a lock. Read
 [Traits and attribute IDs](#traits-and-attribute-ids) before you send
 anything to trait 4, or to trait 3, which has a factory reset.
 

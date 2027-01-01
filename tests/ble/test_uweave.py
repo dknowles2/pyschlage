@@ -46,6 +46,34 @@ class TestEncodeRequest:
         assert uweave.METHOD_SET == 7
 
 
+class TestAccessCodeCalls:
+    """The ids decide if a call reads, adds or deletes, so pin each one."""
+
+    def test_select(self) -> None:
+        assert cbor2.loads(uweave.select_access_codes()) == {
+            1: 8,
+            2: 3,
+            16: {0: 4, 1: 6, 2: {0: 0}},
+        }
+
+    def test_read(self) -> None:
+        assert cbor2.loads(uweave.read_access_code()) == {1: 8, 2: 4, 16: {0: 4, 1: 5}}
+
+    def test_add(self) -> None:
+        assert cbor2.loads(uweave.add_access_code({1: "Ann", 2: 42})) == {
+            1: 8,
+            2: 3,
+            16: {0: 4, 1: 0, 2: {1: "Ann", 2: 42}},
+        }
+
+    def test_delete(self) -> None:
+        assert cbor2.loads(uweave.delete_access_code(42)) == {
+            1: 8,
+            2: 2,
+            16: {0: 4, 1: 1, 2: {2: 42}},
+        }
+
+
 class TestDecodeResponse:
     def test_matches_the_expected_request_id(self) -> None:
         record = cbor2.dumps({1: 6, 2: 1, 17: {0: 1, 21: 95}})

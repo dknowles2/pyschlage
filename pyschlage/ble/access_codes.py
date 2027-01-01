@@ -8,11 +8,13 @@ the lock for its model before it does anything else.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 import uuid
 
+from .. import payload
 from ..aio.code import AccessCode, NewAccessCode
-from ..code import TemporarySchedule
+from ..code import MultiRecurringSchedule, RecurringSchedule, TemporarySchedule
 from ..exceptions import BleSessionError, InvalidCodeError, UWeaveError
 from . import uweave
 from .session import Session
@@ -21,6 +23,8 @@ _MODEL = "BE479"
 _DEVICE_TYPE = "be479"
 
 _NO_SCHEDULE = bytes(5)
+
+_RECORD_KEYS = {uweave.CODE_ID, uweave.CODE_NAME, uweave.CODE_VALUE}
 
 
 def _schedule_to_bytes(schedule: dict[str, Any]) -> bytes:
@@ -36,7 +40,7 @@ def _schedule_to_bytes(schedule: dict[str, Any]) -> bytes:
     )
 
 
-def _schedule_from_bytes(value: bytes) -> dict[str, Any]:
+def _schedule_from_bytes(value: bytes) -> payload.RecurringScheduleJson:
     """Returns the JSON dict of a recurring schedule that the lock stores."""
     start_hour, start_minute, end_hour, end_minute, days = value
     return {
@@ -67,21 +71,38 @@ def _from_record(record: dict[int, Any], length: int, device_id: str) -> AccessC
     """Maps a record that the lock stores to an access code."""
     activation, expiration = uweave.CODE_ALWAYS
     try:
+        code_id = record[uweave.CODE_ID]
+        name = record[uweave.CODE_NAME]
+        value = record[uweave.CODE_VALUE]
+        if not (
+            isinstance(code_id, bytes)
+            and isinstance(name, str)
+            and type(value) is int
+            and value >= 0
+        ):
+            raise TypeError("a field has the wrong type")
         json = {
-            "accesscodeId": str(uuid.UUID(bytes=record[uweave.CODE_ID])),
-            "friendlyName": record[uweave.CODE_NAME],
-            "accessCode": record[uweave.CODE_VALUE],
+            "accesscodeId": str(uuid.UUID(bytes=code_id)),
+            "friendlyName": name,
+            "accessCode": value,
             "accessCodeLength": length,
             "disabled": record[uweave.CODE_DISABLED],
             "activationSecs": record.get(uweave.CODE_ACTIVATION, activation),
             "expirationSecs": record.get(uweave.CODE_EXPIRATION, expiration),
             "schedule1": _schedule_from_bytes(record[uweave.CODE_SCHEDULE_1]),
         }
+        code = AccessCode.from_json(json, device_id=device_id, device_type=_DEVICE_TYPE)
         schedule2 = record[uweave.CODE_SCHEDULE_2]
-        if schedule2 != _NO_SCHEDULE:
-            json["schedule2"] = _schedule_from_bytes(schedule2)
-        return AccessCode.from_json(json, device_id=device_id, device_type=_DEVICE_TYPE)
-    except (KeyError, TypeError, ValueError) as ex:
+        if schedule2 == _NO_SCHEDULE or isinstance(code.schedule, TemporarySchedule):
+            return code
+        # from_json() returns None for a schedule that is always on, but a second
+        # schedule needs a first one.
+        first, second = (
+            RecurringSchedule.from_json(schedule) or RecurringSchedule()
+            for schedule in (json["schedule1"], _schedule_from_bytes(schedule2))
+        )
+        return replace(code, schedule=MultiRecurringSchedule(first, second))
+    except (KeyError, OverflowError, TypeError, ValueError) as ex:
         # The record holds the digits of a code. Keep it out of the message.
         raise BleSessionError("the lock sent an access code that is not valid") from ex
 
@@ -96,6 +117,12 @@ class SenseAccessCodes:
 
     Use one instance for each session. The lock keeps one read position, so
     two reads at the same time would each get only some of the codes.
+
+    A session can send only 255 records, and each read of the codes uses one
+    for each code. Thus, open a new session regularly.
+
+    If the connection fails during :meth:`add` or :meth:`delete`, the lock can
+    have made the change. Open a new session and call :meth:`get_all` to see.
     """
 
     def __init__(self, session: Session, device_id: str) -> None:
@@ -128,17 +155,17 @@ class SenseAccessCodes:
         :param code: The access code to add.
         :type code: pyschlage.aio.NewAccessCode
         :rtype: pyschlage.aio.AccessCode
-        :raise pyschlage.exceptions.InvalidCodeError: When the code does not
-            have the number of digits that the lock uses, another code has
-            the same digits, or the schedule is a
-            :class:`~pyschlage.code.TemporarySchedule`.
+        :raise pyschlage.exceptions.InvalidCodeError: When the code is not
+            digits only, does not have the number of digits that the lock
+            uses, or has the same digits as another code. Also when the
+            schedule is a :class:`~pyschlage.code.TemporarySchedule`.
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open, the lock is not a BE479, or the lock accepted the code but
-            it could not be confirmed.
+            open or the connection fails, the lock is not a BE479, or the lock
+            accepted the code but it could not be confirmed.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
         """
         if isinstance(code.schedule, TemporarySchedule):
-            # A BE479 accepts the dates but does not keep them. The code would
+            # A BE479 accepts the dates but does not keep them. The code could
             # then work at all times.
             raise InvalidCodeError("A Sense BE479 does not support temporary codes")
         json = code.to_json() | {"accesscodeId": str(uuid.uuid4())}
@@ -166,8 +193,9 @@ class SenseAccessCodes:
         :param code: The access code to delete.
         :type code: pyschlage.aio.AccessCode
         :raise pyschlage.exceptions.BleSessionError: When the session is not
-            open, the lock is not a BE479, or the lock accepted the command
-            but it could not be confirmed.
+            open or the connection fails, the lock is not a BE479, another
+            code has the same digits, or the lock accepted the command but it
+            could not be confirmed.
         :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
         """
         async with self._turn:
@@ -176,6 +204,8 @@ class SenseAccessCodes:
             current = codes.pop(code.access_code_id, None)
             if current is None:
                 return
+            if any(other.code == current.code for other in codes.values()):
+                raise BleSessionError("another access code has the same digits")
             await self._session.call(uweave.delete_access_code(int(current.code)))
             await self._confirm(codes, length)
 
@@ -207,14 +237,14 @@ class SenseAccessCodes:
             record = await self._session.call(uweave.read_access_code())
             if not isinstance(record, dict):
                 raise BleSessionError("the lock sent an access code that is not valid")
-            if not codes and uweave.CODE_ID not in record:
+            more = bool(record.get(uweave.CODE_MORE))
+            if not codes and not more and _RECORD_KEYS.isdisjoint(record):
                 # A lock with no codes sends a map that is not a record.
                 break
             code = _from_record(record, length, self._device_id)
             if code.access_code_id in codes:
                 raise BleSessionError("the lock sent the same access code two times")
             codes[code.access_code_id] = code
-            more = bool(record.get(uweave.CODE_MORE))
         return codes
 
     async def _confirm(self, expected: dict[str, AccessCode], length: int) -> None:
