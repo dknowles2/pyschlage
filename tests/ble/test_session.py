@@ -238,9 +238,10 @@ class TestOpen:
         await session.Session(lock, mint).open(sat(), CAT)
         assert cbor2.loads(lock.plaintexts[0])[16][2] == b"minted"
 
-    async def test_requires_a_minter_when_the_lock_asks(self) -> None:
-        with pytest.raises(BleSessionError, match="no minter"):
-            await session.Session(FakeLock(random_flag=1)).open(sat(), CAT)
+    async def test_keeps_the_cat_when_there_is_no_minter(self) -> None:
+        lock = FakeLock(random_flag=44)
+        await session.Session(lock).open(sat(), CAT)
+        assert cbor2.loads(lock.plaintexts[0])[16] == {0: 2, 1: 0, 2: CAT}
 
     async def test_does_not_mint_when_the_lock_does_not_ask(self) -> None:
         called = False

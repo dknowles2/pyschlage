@@ -62,8 +62,9 @@ _CONNECTION_REQUEST_PREAMBLE = struct.pack(
 #
 # If the flag is not zero, the app must get a new CAT for that value. The app
 # only compares the flag with zero and copies it unchanged into the request
-# for the new CAT. We only saw zero. We cannot cause a different value,
-# because the lock sets the byte before the app sends more than this record.
+# for the new CAT. The Encode models only sent zero. A locally paired BE479
+# sent 44. We cannot cause a different value, because the lock sets the byte
+# before the app sends more than this record.
 _RESPONSE_HEADER = struct.Struct(">HH")
 
 
@@ -180,14 +181,14 @@ class Session:
         :param sat: The SAT from local pairing or the cloud service, as a hex
             string or decoded bytes.
         :type sat: str or bytes
-        :param cat: The Cloud Access Token of the lock, in the same form. Not
-            used if the lock asks for a new one.
+        :param cat: The Cloud Access Token of the lock, in the same form. If
+            the lock asks for a new one, this is used only when there is no
+            way to get one.
         :type cat: str or bytes
         :param auth_mode: Where the tokens came from.
         :type auth_mode: pyschlage.ble.AuthMode
         :raise pyschlage.exceptions.BleSessionError: When the reply from the
-            lock does not verify, a token is not valid, or the lock asks for a
-            new CAT and there is no way to get one.
+            lock does not verify, or a token is not valid.
         :raise pyschlage.exceptions.UWeaveError: When the lock rejects the
             authorization.
         """
@@ -223,12 +224,9 @@ class Session:
             # secret for this SAT. Stop.
             raise BleSessionError("the lock's handshake reply did not verify")
 
-        if flag:
-            if self._mint_cat is None:
-                raise BleSessionError(
-                    "the lock asked for a freshly minted CAT, but no minter "
-                    "was supplied"
-                )
+        # A locally paired lock has no cloud service to get a new CAT from. A
+        # BE479 set the flag and accepted the CAT from its ownership claim.
+        if flag and self._mint_cat is not None:
             cat_bytes = crypto.decode_token(
                 await self._mint_cat((bytes([flag]) + server_random).hex())
             )
