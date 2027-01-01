@@ -267,6 +267,30 @@ class TestOpen:
             await session.Session(lock).open(bad_sat, CAT)
         assert not lock.connection_requests
 
+    @pytest.mark.parametrize("empty_cat", ["", b""])
+    async def test_an_empty_cat_fails_before_reaching_the_lock(
+        self, empty_cat: str | bytes
+    ) -> None:
+        lock = FakeLock()
+        with pytest.raises(BleSessionError, match="CAT is empty"):
+            await session.Session(lock).open(sat(), empty_cat)
+        assert not lock.connection_requests
+
+    @pytest.mark.parametrize("empty_cat", ["", b""])
+    async def test_an_empty_minted_cat_is_rejected(
+        self, empty_cat: str | bytes
+    ) -> None:
+        lock = FakeLock(random_flag=3)
+
+        async def mint(value: str) -> str | bytes:
+            return empty_cat
+
+        sess = session.Session(lock, mint)
+        with pytest.raises(BleSessionError, match="minted CAT is empty"):
+            await sess.open(sat(), CAT)
+        assert not sess.is_open
+        assert not lock.plaintexts
+
     async def test_is_not_open_when_the_lock_rejects_the_cat(self) -> None:
         lock = FakeLock()
         lock.replies_with_envelope({1: 5, 2: 1, 3: {4: 3}})
