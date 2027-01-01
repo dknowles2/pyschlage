@@ -156,8 +156,9 @@ TRAIT_LOCK_DATA = 1
 TRAIT_ACCESS_CODE = 4
 """Trait holding a lock's access codes and credentials.
 
-This module builds no calls for this trait. Do not add one unless you have a
-good reason.
+The calls that this module builds for this trait are only for a BE479. Use them
+through :class:`pyschlage.ble.SenseAccessCodes`, which checks the model. Do not
+add more unless you have a good reason.
 
 .. danger::
 
@@ -169,7 +170,7 @@ good reason.
 
    ``METHOD_GET`` is not a read on this trait. Both added codes occurred
    after that method with attribute 0. These are the calls from the Android
-   app. Know them and do not send them:
+   app. Know them, and do not send them to other models:
 
    .. code-block:: text
 
@@ -181,9 +182,9 @@ good reason.
    To delete one code, you send the value of the code, not its UUID. If the
    value is out of date, the call deletes the code that has that value now.
 
-In this library, only the cloud service manages access codes, on all
-transports. :class:`pyschlage.aio.LockBackend` has only the operations that all
-backends can do. Access codes are not one of them.
+On all other models, only the cloud service manages access codes.
+:class:`pyschlage.aio.LockBackend` has only the operations that all backends can
+do. Access codes are not one of them.
 """
 
 TRAIT_LOCK_CONFIG = 5
@@ -222,6 +223,27 @@ MAX_USER_CODES = (None, 28)
 OPERATING_MODE = (27, 23)
 OPERATING_MODE_SIMULTANEOUS_WRITE = 26
 OPERATING_MODE_SENSE_PRO_WRITE = 27
+
+# Attributes of TRAIT_ACCESS_CODE. The attribute selects the operation, and the
+# method does not protect you. Attribute 2 deletes all codes, so it has no name.
+_ACCESS_CODE_ADD = 0
+_ACCESS_CODE_DELETE = 1
+_ACCESS_CODE_READ = 5
+_ACCESS_CODE_SELECT = 6
+
+# Keys of an access code record.
+CODE_ID = 0
+CODE_NAME = 1
+CODE_VALUE = 2
+CODE_SCHEDULE_1 = 3
+CODE_SCHEDULE_2 = 4
+CODE_DISABLED = 5
+CODE_ACTIVATION = 6
+CODE_EXPIRATION = 7
+CODE_MORE = 10
+
+CODE_ALWAYS = (0, 0xFFFFFFFF)
+"""The activation and expiration of an access code that has no dates."""
 
 # Keys of a lock-state report. A trait read puts its payload one level below
 # RESULT. A lock-state report uses a different path (see
@@ -448,6 +470,55 @@ def read_trait(trait: int, attribute: int, method_id: int = METHOD_GET) -> bytes
     return encode_request(
         API_TRAIT, method_id, {_PARAM_TRAIT: trait, _PARAM_ATTRIBUTE: attribute}
     )
+
+
+def _access_code_call(method_id: int, attribute: int, value: dict[int, Any]) -> bytes:
+    """Encodes a call on :data:`TRAIT_ACCESS_CODE` that has a value."""
+    return encode_request(
+        API_TRAIT,
+        method_id,
+        {
+            _PARAM_TRAIT: TRAIT_ACCESS_CODE,
+            _PARAM_ATTRIBUTE: attribute,
+            _PARAM_WRITE: value,
+        },
+    )
+
+
+def select_access_codes() -> bytes:
+    """Encodes the call that moves the read position to the first access code.
+
+    :rtype: bytes
+    """
+    return _access_code_call(METHOD_3, _ACCESS_CODE_SELECT, {0: 0})
+
+
+def read_access_code() -> bytes:
+    """Encodes the call that reads an access code and moves to the next one.
+
+    :rtype: bytes
+    """
+    return read_trait(TRAIT_ACCESS_CODE, _ACCESS_CODE_READ)
+
+
+def add_access_code(record: dict[int, Any]) -> bytes:
+    """Encodes the call that adds an access code.
+
+    :param record: The access code, keyed by the ``CODE_*`` constants.
+    :type record: dict[int, Any]
+    :rtype: bytes
+    """
+    return _access_code_call(METHOD_3, _ACCESS_CODE_ADD, record)
+
+
+def delete_access_code(value: int) -> bytes:
+    """Encodes the call that deletes the access code with the given digits.
+
+    :param value: The digits of the code, as a number.
+    :type value: int
+    :rtype: bytes
+    """
+    return _access_code_call(METHOD_2, _ACCESS_CODE_DELETE, {CODE_VALUE: value})
 
 
 def write_trait(

@@ -255,8 +255,8 @@ Bluetooth LE
    - We have not seen a lock ask for a new Cloud Access Token. We tested that
      path only to the point where a lock refused a token that it did not ask
      for.
-   - Access codes are intentionally not available over Bluetooth. Use the
-     cloud service for them.
+   - Access codes are available over Bluetooth only on a Sense BE479. On
+     other models, use the cloud service for them.
    - A lock does not always accept a new connection immediately after an
      authorized session. If you connect again immediately, be ready to retry.
 
@@ -359,6 +359,28 @@ operation can safely be repeated on that evidence alone.
 
 .. autoclass:: pyschlage.ble.Pairing
    :members:
+
+Access codes on a Sense BE479
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A locally paired Sense has no cloud service to manage its access codes. Use
+:class:`SenseAccessCodes <pyschlage.ble.SenseAccessCodes>` with an open session.
+It refuses all other models.
+
+.. code-block:: python
+
+    from pyschlage.aio import NewAccessCode
+    from pyschlage.ble import SenseAccessCodes
+
+    codes = SenseAccessCodes(session, device_id="front-door")
+    added = await codes.add(NewAccessCode(name="Guest", code="0123"))
+    for code in await codes.get_all():
+        print(code.name)
+    await codes.delete(added)
+
+.. autoclass:: pyschlage.ble.SenseAccessCodes
+   :members:
+   :special-members: __init__
 
 Bluetooth connection and session API
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

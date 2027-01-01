@@ -1645,8 +1645,8 @@ was claimed and confirmed (APIs `24` and `25`). The saved tokens were then
 used to reconnect and read the bolt position.
 
 **Minting a fresh CAT** remains untested. The flag at byte 4 of the step 1
-reply was `0` on every attempt against both Encode models. Access codes and
-logs are not implemented over Bluetooth.
+reply was `0` on every attempt against both Encode models. Access codes over
+Bluetooth are implemented only for a BE479. Logs are not implemented.
 
 **We read access codes over Bluetooth on one model. The rest of that trait
 is dangerous.** We read two real records from a BE499WB2, with all field ids
@@ -2331,6 +2331,14 @@ We confirmed this on a BE499WB2. All ten ids were in a real record. Field 2
 matched a code on the account. Each schedule had five bytes. `8` was equal to
 the code length of the lock. A code with no dates had `6: 0` and
 `7: 4294967295`.
+
+A BE479 sends fewer keys. Records from a BE479CEN619 had no keys `6`, `7` or
+`8`. We added a code with an activation and an expiration. The lock accepted
+it, but the record that it sent back had no dates. Thus, do not use dates on a
+BE479: the code possibly works at all times. The lock kept a weekly schedule
+correctly. Its key `10` was `1` for each record but the last, so it is a flag
+and not a count. We also added and deleted codes, and the other 11 codes did
+not change.
 
 Thus, **the lock stores the friendly name**. The cloud does not add it. The
 app writes keys 6 and 7 only when an activation and an expiration are both
