@@ -363,6 +363,10 @@ After an error or timeout, reload the checkpoint. A ``pairing`` or ``claiming``
 checkpoint means that the result of the write was not saved. Neither
 operation can safely be repeated on that evidence alone.
 
+If a ``claiming`` checkpoint has an ``owner_cat``, only the confirmation is in
+doubt. Call ``read_state`` with it. If that works, the lock has accepted the
+claim and the checkpoint has the credentials that you need.
+
 .. autofunction:: pyschlage.ble.commission
 
 .. autoclass:: pyschlage.ble.Pairing
