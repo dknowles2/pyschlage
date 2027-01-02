@@ -84,13 +84,13 @@ class AuthMode(IntEnum):
     """Where the tokens that authorize a session came from."""
 
     PAIRING = 1
-    """The lock, which issued the tokens when it was paired locally.
+    """The lock, for the CAT that it issued when it was paired locally.
 
-    We tested this mode on a Sense BE479.
+    Use this mode only to claim ownership. We tested it on a Sense BE479.
     """
 
     TOKEN = 2
-    """The cloud service."""
+    """The cloud service, or the ownership claim of a locally paired lock."""
 
 
 METHOD_AUTHORIZE = 1

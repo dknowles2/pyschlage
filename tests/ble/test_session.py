@@ -238,9 +238,10 @@ class TestOpen:
         await session.Session(lock, mint).open(sat(), CAT)
         assert cbor2.loads(lock.plaintexts[0])[16][2] == b"minted"
 
-    async def test_requires_a_minter_when_the_lock_asks(self) -> None:
-        with pytest.raises(BleSessionError, match="no minter"):
-            await session.Session(FakeLock(random_flag=1)).open(sat(), CAT)
+    async def test_keeps_the_cat_when_there_is_no_minter(self) -> None:
+        lock = FakeLock(random_flag=44)
+        await session.Session(lock).open(sat(), CAT)
+        assert cbor2.loads(lock.plaintexts[0])[16] == {0: 2, 1: 0, 2: CAT}
 
     async def test_does_not_mint_when_the_lock_does_not_ask(self) -> None:
         called = False
@@ -265,6 +266,30 @@ class TestOpen:
         with pytest.raises(BleSessionError, match="macaroon"):
             await session.Session(lock).open(bad_sat, CAT)
         assert not lock.connection_requests
+
+    @pytest.mark.parametrize("empty_cat", ["", b""])
+    async def test_an_empty_cat_fails_before_reaching_the_lock(
+        self, empty_cat: str | bytes
+    ) -> None:
+        lock = FakeLock()
+        with pytest.raises(BleSessionError, match="CAT is empty"):
+            await session.Session(lock).open(sat(), empty_cat)
+        assert not lock.connection_requests
+
+    @pytest.mark.parametrize("empty_cat", ["", b""])
+    async def test_an_empty_minted_cat_is_rejected(
+        self, empty_cat: str | bytes
+    ) -> None:
+        lock = FakeLock(random_flag=3)
+
+        async def mint(value: str) -> str | bytes:
+            return empty_cat
+
+        sess = session.Session(lock, mint)
+        with pytest.raises(BleSessionError, match="minted CAT is empty"):
+            await sess.open(sat(), CAT)
+        assert not sess.is_open
+        assert not lock.plaintexts
 
     async def test_is_not_open_when_the_lock_rejects_the_cat(self) -> None:
         lock = FakeLock()
