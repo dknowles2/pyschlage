@@ -211,7 +211,6 @@ class SenseAccessCodes:
 
     async def _read(self, length: int, device_id: str) -> dict[str, AccessCode]:
         """Reads all access codes, keyed by ID."""
-        # The reply does not tell if there are codes to read. Ignore it.
         await self._session.call(uweave.select_access_codes())
         codes: dict[str, AccessCode] = {}
         more = True

@@ -117,7 +117,7 @@ class FakeSense(FakeLock):
                 return self.length
             case (4, 6):
                 self.position = 0
-                return int(len(self.records) > 1)
+                return int(bool(self.records))
             case (4, 5):
                 return self._next()
             case (4, 0):

@@ -2354,6 +2354,11 @@ schedules correctly. Its key `10` was `1` for each record but the last, so it is
 a flag and not a count. We also added and deleted codes, and the other codes did
 not change.
 
+A BE479CEN619 with no codes answers the select with `0`, and then answers the read
+with command error `2567`: `{4: 2, 18: {4: 2567, 5: ""}}`. With one code or more,
+it answers the select with `1`. If you delete a code that it does not have, it
+sends command error `2563`.
+
 A BE479CEN619 keeps 48 bytes of a name, in UTF-8. **Do not send a longer name.**
 The lock accepts it, but byte 49 replaces the low byte of the code. We sent the
 code `2448` with a name of 49 bytes that ended in `ab`, and the lock stored
