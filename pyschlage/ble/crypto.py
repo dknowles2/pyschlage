@@ -239,6 +239,11 @@ class RecordCipher:
         self._session_id = session_id
         self._counters = {APP_TO_LOCK: 1, LOCK_TO_APP: 1}
 
+    @property
+    def records_left(self) -> int:
+        """How many more records the app can send with this key."""
+        return _MAX_COUNTER + 1 - self._counters[APP_TO_LOCK]
+
     def _next_nonce(self, direction: int) -> bytes:
         counter = self._counters[direction]
         if counter > _MAX_COUNTER:

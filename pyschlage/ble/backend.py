@@ -227,8 +227,10 @@ class GattChannel:
         # for firmware images, so we do not do it.
         try:
             await self._client.write_gatt_char(TX_DATA, packet, response=True)
-        except BleakError as ex:
-            raise BleSessionError(f"could not write to the lock: {ex}") from ex
+        except (BleakError, TimeoutError) as ex:
+            # An ESPHome proxy raises TimeoutError, which has no message.
+            reason = str(ex) or type(ex).__name__
+            raise BleSessionError(f"could not write to the lock: {reason}") from ex
 
     async def read(self) -> bytes:
         """Reads the next record that the lock sends.
@@ -269,10 +271,9 @@ class BleBackend:
     its model first and refuse all others. Use the cloud service for the access
     codes of other models.
 
-    Use one backend for each session. A session can send only 255 records. A
-    read of the access codes uses one record for each code. To add or delete a
-    code, the backend reads all codes two times. Thus, open a new session
-    regularly.
+    A session can send only 255 records. A read of the access codes uses one
+    record for each code. To add or delete a code, the backend reads all codes
+    two times. Thus, open a new session regularly.
     """
 
     def __init__(self, session: Session, user_id: str) -> None:
@@ -377,8 +378,13 @@ class BleBackend:
         """Adds an access code, then reads the codes again to confirm it.
 
         After :class:`~pyschlage.exceptions.BleSessionError` or
-        :class:`~pyschlage.exceptions.UWeaveError`, the lock can have the new
-        code. Open a new session and call :meth:`get_access_codes` to see.
+        :class:`~pyschlage.exceptions.UWeaveError`, or if this call is
+        cancelled, the lock can have the new code. Open a new session and call
+        :meth:`get_access_codes` to see.
+
+        The lock does not store
+        :attr:`~pyschlage.aio.NewAccessCode.notify_on_use`, so this method
+        ignores it.
 
         :param lock: The lock to add the code to.
         :type lock: pyschlage.aio.Lock
@@ -406,11 +412,14 @@ class BleBackend:
         is from this lock.
 
         After :class:`~pyschlage.exceptions.BleSessionError` or
-        :class:`~pyschlage.exceptions.UWeaveError`, the code can still work.
-        Open a new session and call :meth:`get_access_codes` to see.
+        :class:`~pyschlage.exceptions.UWeaveError`, or if this call is
+        cancelled, the code can still work. Open a new session and call
+        :meth:`get_access_codes` to see.
 
         :param code: The access code to delete.
         :type code: pyschlage.aio.AccessCode
+        :raise pyschlage.exceptions.InvalidCodeError: When the code does not
+            have a valid ID.
         :raise pyschlage.exceptions.BleSessionError: When the session is not
             open or the connection fails, the lock is not a BE479, another
             code has the same digits, or the lock accepted the command but it

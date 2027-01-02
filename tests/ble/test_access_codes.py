@@ -1,6 +1,7 @@
 """Tests for the access codes of a Sense BE479 over Bluetooth."""
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 import uuid
@@ -9,7 +10,7 @@ import cbor2
 import pytest
 
 from pyschlage.aio import AccessCode, Lock, NewAccessCode
-from pyschlage.ble import BleBackend, uweave
+from pyschlage.ble import BleBackend, Session, uweave
 from pyschlage.code import (
     DaysOfWeek,
     MultiRecurringSchedule,
@@ -37,6 +38,11 @@ SUNDAY = RecurringSchedule(
 WEEKEND = TemporarySchedule(datetime(2027, 1, 2, 9), datetime(2027, 1, 3, 17, 30))
 
 
+# FakeSense sends this as the first byte of "ë", as a BE479 does when it cuts a
+# name inside that character.
+CUT = "\x1a"
+
+
 def stored(number: int, name: str, value: int, **extra: Any) -> dict[int, Any]:
     """A record as a BE479 sends it, without the key for more records."""
     return {
@@ -49,8 +55,16 @@ def stored(number: int, name: str, value: int, **extra: Any) -> dict[int, Any]:
     } | {int(key[1:]): item for key, item in extra.items()}
 
 
+# The reply of a BE479 when you delete digits that no code has.
+NOT_FOUND = {2: 2, 17: {4: 2, 18: {4: 2563, 5: ""}}}
+
+
 class FakeSense(FakeLock):
-    """A lock that stores access codes and has one read position."""
+    """A lock that stores access codes and has one read position.
+
+    The replies have the same form as the replies of a BE479CEN619 with firmware
+    4.31.0. Only the reply of a lock with no codes is a guess.
+    """
 
     def __init__(self, *records: dict[int, Any], model: Any = "BE479CEN619") -> None:
         super().__init__()
@@ -82,9 +96,13 @@ class FakeSense(FakeLock):
     def _answer(self, params: dict[int, Any]) -> dict[int, Any]:
         failed = self.fail_reads_after_change and bool(self.changes)
         result = self._result(params)
-        if failed or (self.refuse_changes and params[1] in (0, 1)):
-            return {1: 8, 2: 3, 3: {4: 7}}
-        return {1: 8, 2: 3, 17: {17: result}}
+        if (
+            failed
+            or result is NOT_FOUND
+            or (self.refuse_changes and params[1] in (0, 1))
+        ):
+            return NOT_FOUND
+        return {2: 3, 17: {4: 0, 17: result}}
 
     def _result(self, params: dict[int, Any]) -> Any:
         match (params[0], params[1]):
@@ -103,9 +121,12 @@ class FakeSense(FakeLock):
                     self.records.append(params[2])
             case (4, 1):
                 self.changes.append(1)
+                if all(r[2] != params[2][2] for r in self.records):
+                    return NOT_FOUND
                 if not self.ignore_changes:
                     self.records = [r for r in self.records if r[2] != params[2][2]]
-        return {}
+        # A real BE479 replies to a change with its state.
+        return {0: 1, 12: 0, 14: 0, 17: 1, 20: "004.031.000"}
 
     def _next(self) -> Any:
         if not self.records:
@@ -114,9 +135,11 @@ class FakeSense(FakeLock):
         if not isinstance(record, dict):
             return record
         self.position += 1
-        if self.position < len(self.records):
-            return record | {10: 1}
-        return record
+        return {10: int(self.position < len(self.records))} | record
+
+    def _encrypt(self, record: bytes) -> bytes:
+        # cbor2 cannot encode text that is not valid UTF-8, so change it here.
+        return super()._encrypt(record.replace(b"x" + CUT.encode(), b"x\xc3"))
 
 
 async def backend_on(lock: FakeSense) -> BleBackend:
@@ -398,3 +421,77 @@ async def test_a_refused_change_raises_the_error_of_the_lock() -> None:
     with pytest.raises(UWeaveError):
         await ble.delete_access_code(ann)
     assert lock.changes == [0, 1]
+
+
+async def test_delete_finds_an_id_in_a_different_format() -> None:
+    lock = FakeSense(stored(0xABC, "Ann", 42))
+    ble = await backend_on(lock)
+    (ann,) = await ble.get_access_codes(LOCK)
+    await ble.delete_access_code(
+        replace(ann, access_code_id=ann.access_code_id.upper())
+    )
+    assert lock.records == []
+
+
+@pytest.mark.parametrize("code_id", ["", "ann", None])
+async def test_delete_refuses_a_code_without_an_id(code_id: Any) -> None:
+    lock = FakeSense(stored(1, "Ann", 42))
+    ble = await backend_on(lock)
+    (ann,) = await ble.get_access_codes(LOCK)
+    with pytest.raises(InvalidCodeError, match="valid ID"):
+        await ble.delete_access_code(replace(ann, access_code_id=code_id))
+    assert lock.changes == []
+
+
+async def test_two_backends_on_one_session_take_turns() -> None:
+    lock = FakeSense(*(stored(n, f"Code {n}", n) for n in range(1, 7)))
+    sess = await opened(lock)
+    first, second = await asyncio.gather(
+        BleBackend(sess, USER_ID).get_access_codes(LOCK),
+        BleBackend(sess, USER_ID).get_access_codes(LOCK),
+    )
+    assert first == second
+    assert len(first) == 6
+
+
+@pytest.mark.parametrize("spare", [-1, 0])
+@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize("change", ["add", "delete"])
+async def test_changes_only_what_it_can_confirm(
+    change: str, count: int, spare: int
+) -> None:
+    lock = FakeSense(*(stored(n, f"Code {n}", n) for n in range(1, count + 1)))
+    sess = await opened(lock)
+    ble = BleBackend(sess, USER_ID)
+    first = (await ble.get_access_codes(LOCK))[0]
+    after = count + 1 if change == "add" else max(count - 1, 1)
+    # A read before the change, the change, and a read after it.
+    needed = (1 + count) + 1 + (1 + after)
+    while sess.records_left > needed + spare:
+        await sess.read_trait(uweave.TRAIT_LOCK_DATA, uweave.MODEL_NAME)
+    call = (
+        ble.add_access_code(LOCK, NewAccessCode("Bob", "9876"))
+        if change == "add"
+        else ble.delete_access_code(first)
+    )
+    if spare < 0:
+        with pytest.raises(BleSessionError, match="nothing was changed"):
+            await call
+        assert lock.changes == []
+    else:
+        await call
+        assert sess.records_left == 0
+        assert len(lock.changes) == 1
+
+
+async def test_a_closed_session_has_no_records_left() -> None:
+    assert Session(FakeSense()).records_left == 0
+
+
+async def test_a_name_that_the_lock_cut_does_not_hide_the_codes() -> None:
+    lock = FakeSense(stored(1, "Ann", 42), stored(2, "x" * 47 + CUT, 9876))
+    ble = await backend_on(lock)
+    ann, bob = await ble.get_access_codes(LOCK)
+    assert (ann.name, bob.name) == ("Ann", "x" * 47 + "\ufffd")
+    await ble.delete_access_code(bob)
+    assert lock.records == [stored(1, "Ann", 42)]

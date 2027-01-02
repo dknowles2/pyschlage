@@ -346,7 +346,9 @@ def decode_response(record: bytes, *, request_id: int | None = None) -> Any:
         or when the record is not a response.
     """
     try:
-        response = cbor2.loads(record)
+        # A BE479 cuts a long name after 48 bytes, possibly inside a character.
+        # Without "replace", one such name makes all access codes unreadable.
+        response = cbor2.loads(record, str_errors="replace")
     except cbor2.CBORDecodeError as ex:
         raise UWeaveError(f"response is not valid CBOR: {ex}") from ex
     if not isinstance(response, dict):

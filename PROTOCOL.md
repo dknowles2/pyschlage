@@ -2349,13 +2349,17 @@ the code length of the lock. A code with no dates had `6: 0` and
 A BE479 sends fewer keys. Records from a BE479CEN619 had no keys `6`, `7` or
 `8`. We added a code with an activation and an expiration. The lock accepted
 it, but the record that it sent back had no dates. Thus, do not use dates on a
-BE479: the code possibly works at all times. The lock kept a weekly schedule
-correctly. Its key `10` was `1` for each record but the last, so it is a flag
-and not a count. We also added and deleted codes, and the other 11 codes did
+BE479: the code possibly works at all times. The lock kept one and two weekly
+schedules correctly. Its key `10` was `1` for each record but the last, so it is
+a flag and not a count. We also added and deleted codes, and the other codes did
 not change.
 
-A BE479CEN619 keeps 48 bytes of a name, in UTF-8. It accepted a name of 51 bytes
-but cut it to 48. It kept a name of 48 bytes in full.
+A BE479CEN619 keeps 48 bytes of a name, in UTF-8. **Do not send a longer name.**
+The lock accepts it, but byte 49 replaces the low byte of the code. We sent the
+code `2448` with a name of 49 bytes that ended in `ab`, and the lock stored
+`2475` (`0x990` became `0x9ab`). Thus, a code works that the user did not choose.
+The lock also cuts a character that crosses the limit, so the name that it sends
+back is not always valid UTF-8. It kept a name of 48 bytes in full.
 
 Thus, **the lock stores the friendly name**. The cloud does not add it. The
 app writes keys 6 and 7 only when an activation and an expiration are both

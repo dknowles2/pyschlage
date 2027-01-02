@@ -9,7 +9,6 @@ the lock for its model before it does anything else.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import replace
 from typing import Any
 import uuid
@@ -24,7 +23,7 @@ from .session import Session
 _MODEL = "BE479"
 _DEVICE_TYPE = "be479"
 
-# The lock drops the rest of a longer name.
+# The lock accepts a longer name, but the next byte changes the digits of the code.
 _MAX_NAME_BYTES = 48
 
 _NO_SCHEDULE = bytes(5)
@@ -123,21 +122,16 @@ def _from_record(record: dict[int, Any], length: int, device_id: str) -> AccessC
 
 
 class SenseAccessCodes:
-    """Manages the access codes of a Sense BE479 over Bluetooth.
-
-    Use one instance for each session. The lock keeps one read position, so
-    two reads at the same time would each get only some of the codes.
-    """
+    """Manages the access codes of a Sense BE479 over Bluetooth."""
 
     def __init__(self, session: Session) -> None:
         """Initializes a SenseAccessCodes."""
         self._session = session
         self._length: int | None = None
-        self._turn = asyncio.Lock()
 
     async def get_all(self, device_id: str) -> list[AccessCode]:
         """Reads all access codes from the lock."""
-        async with self._turn:
+        async with self._session._access_code_turn:
             length = await self._code_length()
             return list((await self._read(length, device_id)).values())
 
@@ -151,7 +145,7 @@ class SenseAccessCodes:
             raise InvalidCodeError(f"Name must be at most {_MAX_NAME_BYTES} bytes long")
         json = code.to_json() | {"accesscodeId": str(uuid.uuid4())}
         record = _to_record(json)
-        async with self._turn:
+        async with self._session._access_code_turn:
             length = await self._code_length()
             if len(code.code) != length:
                 raise InvalidCodeError(f"Access code must be {length} digits long")
@@ -160,6 +154,7 @@ class SenseAccessCodes:
             if any(existing.code == code.code for existing in codes.values()):
                 raise InvalidCodeError("Another access code has the same digits")
             added = _from_record(record, length, device_id)
+            self._check_records_left(len(codes) + 1)
             await self._session.call(uweave.add_access_code(record))
             expected = codes | {added.access_code_id: added}
             await self._confirm(expected, length, device_id)
@@ -172,16 +167,31 @@ class SenseAccessCodes:
         the digits that the code has now. If the lock does not have the code,
         this method does nothing.
         """
-        async with self._turn:
+        try:
+            code_id = str(uuid.UUID(code.access_code_id))
+        except (AttributeError, TypeError, ValueError) as ex:
+            raise InvalidCodeError("The access code does not have a valid ID") from ex
+        async with self._session._access_code_turn:
             length = await self._code_length()
             codes = await self._read(length, code.device_id)
-            current = codes.pop(code.access_code_id, None)
+            current = codes.pop(code_id, None)
             if current is None:
                 return
             if any(other.code == current.code for other in codes.values()):
                 raise BleSessionError("another access code has the same digits")
+            self._check_records_left(len(codes))
             await self._session.call(uweave.delete_access_code(int(current.code)))
             await self._confirm(codes, length, code.device_id)
+
+    def _check_records_left(self, codes: int) -> None:
+        """Makes sure that the session can make a change and then confirm it."""
+        # One record for the change, one to select the first code, and one for
+        # each code. A lock with no codes also needs one.
+        if self._session.records_left < 2 + max(codes, 1):
+            raise BleSessionError(
+                "the session has too few records left, and nothing was changed; "
+                "open a new session to continue"
+            )
 
     async def _code_length(self) -> int:
         """Returns the length of the codes, after a check of the lock's model."""

@@ -177,12 +177,20 @@ class TestGattChannel:
         ):
             await channel.start()
 
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [(BleakError("gone"), "gone"), (TimeoutError(), "TimeoutError")],
+    )
     async def test_a_failed_write_is_a_session_error(
-        self, channel: backend.GattChannel, client: FakeBleakClient
+        self,
+        channel: backend.GattChannel,
+        client: FakeBleakClient,
+        error: Exception,
+        reason: str,
     ) -> None:
         with (
-            mock.patch.object(client, "on_write", side_effect=BleakError("gone")),
-            pytest.raises(BleSessionError, match="could not write to the lock: gone"),
+            mock.patch.object(client, "on_write", side_effect=error),
+            pytest.raises(BleSessionError, match=f"write to the lock: {reason}"),
         ):
             await channel.write(b"x")
 
