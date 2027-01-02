@@ -157,8 +157,8 @@ TRAIT_ACCESS_CODE = 4
 """Trait holding a lock's access codes and credentials.
 
 The calls that this module builds for this trait are only for a BE479. Use them
-through :class:`pyschlage.ble.SenseAccessCodes`, which checks the model. Do not
-add more unless you have a good reason.
+through :class:`pyschlage.ble.BleBackend`, which checks the model. Do not add
+more unless you have a good reason.
 
 .. danger::
 

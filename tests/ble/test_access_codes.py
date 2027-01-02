@@ -8,8 +8,8 @@ import uuid
 import cbor2
 import pytest
 
-from pyschlage.aio import AccessCode, NewAccessCode
-from pyschlage.ble import SenseAccessCodes, uweave
+from pyschlage.aio import AccessCode, Lock, NewAccessCode
+from pyschlage.ble import BleBackend, uweave
 from pyschlage.code import (
     DaysOfWeek,
     MultiRecurringSchedule,
@@ -18,8 +18,10 @@ from pyschlage.code import (
 )
 from pyschlage.exceptions import BleSessionError, InvalidCodeError, UWeaveError
 
+from .test_backend import USER_ID
 from .test_session import FakeLock, opened
 
+LOCK = Lock("front-door")
 ALL_DAY = bytes.fromhex("0000173b7f")
 WEEKDAYS = RecurringSchedule(
     DaysOfWeek(sun=False, sat=False),
@@ -117,13 +119,13 @@ class FakeSense(FakeLock):
         return record
 
 
-async def codes_on(lock: FakeSense) -> SenseAccessCodes:
-    return SenseAccessCodes(await opened(lock), "front-door")
+async def backend_on(lock: FakeSense) -> BleBackend:
+    return BleBackend(await opened(lock), USER_ID)
 
 
 async def test_reads_all_codes() -> None:
     lock = FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 9876, _5=1))
-    assert await (await codes_on(lock)).get_all() == [
+    assert await (await backend_on(lock)).get_access_codes(LOCK) == [
         AccessCode(
             access_code_id=str(uuid.UUID(int=1)),
             device_id="front-door",
@@ -144,8 +146,8 @@ async def test_reads_all_codes() -> None:
 
 
 async def test_reads_one_code() -> None:
-    codes = await codes_on(FakeSense(stored(1, "Ann", 42)))
-    assert [code.name for code in await codes.get_all()] == ["Ann"]
+    ble = await backend_on(FakeSense(stored(1, "Ann", 42)))
+    assert [code.name for code in await ble.get_access_codes(LOCK)] == ["Ann"]
 
 
 async def test_reads_the_dates_of_a_code() -> None:
@@ -153,19 +155,23 @@ async def test_reads_the_dates_of_a_code() -> None:
     lock = FakeSense(
         stored(1, "Ann", 42, _6=dates["activationSecs"], _7=dates["expirationSecs"])
     )
-    assert (await (await codes_on(lock)).get_all())[0].schedule == WEEKEND
+    assert (await (await backend_on(lock)).get_access_codes(LOCK))[
+        0
+    ].schedule == WEEKEND
 
 
 @pytest.mark.parametrize("reply", [{}, {4: 0}, {10: 0}])
 async def test_reads_a_lock_without_codes(reply: dict[int, Any]) -> None:
     lock = FakeSense()
     lock.empty_reply = reply
-    assert await (await codes_on(lock)).get_all() == []
+    assert await (await backend_on(lock)).get_access_codes(LOCK) == []
 
 
 async def test_reads_at_the_same_time_do_not_share_the_position() -> None:
-    codes = await codes_on(FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 9876)))
-    first, second = await asyncio.gather(codes.get_all(), codes.get_all())
+    ble = await backend_on(FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 9876)))
+    first, second = await asyncio.gather(
+        ble.get_access_codes(LOCK), ble.get_access_codes(LOCK)
+    )
     assert first == second
     assert len(first) == 2
 
@@ -173,12 +179,12 @@ async def test_reads_at_the_same_time_do_not_share_the_position() -> None:
 @pytest.mark.parametrize("model", ["BE499WB2", "BE459", None])
 async def test_refuses_other_models(model: Any) -> None:
     lock = FakeSense(stored(1, "Ann", 42), model=model)
-    codes = await codes_on(lock)
+    ble = await backend_on(lock)
     code = AccessCode(str(uuid.UUID(int=1)), "front-door", "be479", "Ann", "0042")
     for call in (
-        codes.get_all(),
-        codes.add(NewAccessCode("Bob", "1234")),
-        codes.delete(code),
+        ble.get_access_codes(LOCK),
+        ble.add_access_code(LOCK, NewAccessCode("Bob", "1234")),
+        ble.delete_access_code(code),
     ):
         with pytest.raises(BleSessionError, match="need a BE479"):
             await call
@@ -186,12 +192,12 @@ async def test_refuses_other_models(model: Any) -> None:
     assert [cbor2.loads(p)[16] for p in lock.plaintexts[1:]] == [{0: 1, 1: 3}] * 3
 
 
-@pytest.mark.parametrize("length", [0, None])
+@pytest.mark.parametrize("length", [0, None, True])
 async def test_refuses_a_bad_code_length(length: Any) -> None:
     lock = FakeSense()
     lock.length = length
     with pytest.raises(BleSessionError, match="code length"):
-        await (await codes_on(lock)).get_all()
+        await (await backend_on(lock)).get_access_codes(LOCK)
 
 
 @pytest.mark.parametrize(
@@ -209,18 +215,35 @@ async def test_refuses_a_bad_code_length(length: Any) -> None:
         stored(1, "Ann", -4271),
         stored(1, "Ann", 4271, _7=2**80),
         {0: bytes(16), 1: "Ann", 2: 4271, 3: b"\x00", 4: bytes(5), 5: 0},
+        stored(1, "Ann", 4271, _3=list(ALL_DAY)),
+        stored(1, "Ann", 4271, _3=ALL_DAY + b"\x00"),
+        stored(1, "Ann", 4271, _4=[0] * 5),
+        stored(1, "Ann", 4271, _4=bytes(6)),
+        stored(1, "Ann", 4271, _4=[0] * 5, _7=1),
+        stored(1, "Ann", 4271, _5="0"),
+        stored(1, "Ann", 4271, _5=2),
+        stored(1, "Ann", 4271, _5=-1),
+        stored(1, "Ann", 4271, _5=1.0),
+        stored(1, "Ann", 4271, _5=None),
     ],
 )
 async def test_refuses_a_bad_record(record: Any) -> None:
     with pytest.raises(BleSessionError, match="not valid") as err:
-        await (await codes_on(FakeSense(record))).get_all()
+        await (await backend_on(FakeSense(record))).get_access_codes(LOCK)
     assert "4271" not in str(err.value)
+
+
+@pytest.mark.parametrize("disabled", [False, True, 0, 1])
+async def test_reads_the_disabled_flag(disabled: Any) -> None:
+    lock = FakeSense(stored(1, "Ann", 42, _5=disabled))
+    (code,) = await (await backend_on(lock)).get_access_codes(LOCK)
+    assert code.disabled is bool(disabled)
 
 
 async def test_stops_when_the_lock_repeats_a_code() -> None:
     lock = FakeSense(stored(1, "Ann", 42), stored(1, "Ann", 42))
     with pytest.raises(BleSessionError, match="two times"):
-        await (await codes_on(lock)).get_all()
+        await (await backend_on(lock)).get_access_codes(LOCK)
 
 
 @pytest.mark.parametrize(
@@ -234,20 +257,22 @@ async def test_stops_when_the_lock_repeats_a_code() -> None:
 )
 async def test_add(schedule: Any) -> None:
     lock = FakeSense(stored(1, "Ann", 42))
-    codes = await codes_on(lock)
-    added = await codes.add(
-        NewAccessCode("Bob", "0123", schedule, notify_on_use=True, disabled=True)
+    ble = await backend_on(lock)
+    added = await ble.add_access_code(
+        LOCK, NewAccessCode("Bob", "0123", schedule, notify_on_use=True, disabled=True)
     )
     assert (added.name, added.code, added.schedule) == ("Bob", "0123", schedule)
     assert added.disabled
     assert not added.notify_on_use
-    assert (await codes.get_all())[1] == added
+    assert (await ble.get_access_codes(LOCK))[1] == added
     assert lock.changes == [0]
 
 
 async def test_add_sends_the_record_of_the_app() -> None:
     lock = FakeSense()
-    added = await (await codes_on(lock)).add(NewAccessCode("Bob", "0123"))
+    added = await (await backend_on(lock)).add_access_code(
+        LOCK, NewAccessCode("Bob", "0123")
+    )
     assert lock.records == [
         {
             0: uuid.UUID(added.access_code_id).bytes,
@@ -267,82 +292,109 @@ async def test_add_sends_the_record_of_the_app() -> None:
 async def test_add_refuses_bad_digits(digits: str, message: str) -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     with pytest.raises(InvalidCodeError, match=message):
-        await (await codes_on(lock)).add(NewAccessCode("Bob", digits))
+        await (await backend_on(lock)).add_access_code(
+            LOCK, NewAccessCode("Bob", digits)
+        )
     assert lock.changes == []
 
 
 async def test_add_refuses_a_name_that_the_lock_would_cut() -> None:
     lock = FakeSense()
-    codes = await codes_on(lock)
+    ble = await backend_on(lock)
     # The limit is in bytes, and "ë" has two.
     with pytest.raises(InvalidCodeError, match="48 bytes"):
-        await codes.add(NewAccessCode("ë" + "x" * 47, "0123"))
+        await ble.add_access_code(LOCK, NewAccessCode("ë" + "x" * 47, "0123"))
     assert lock.changes == []
-    assert (await codes.add(NewAccessCode("ë" + "x" * 46, "0123"))).code == "0123"
+    assert (
+        await ble.add_access_code(LOCK, NewAccessCode("ë" + "x" * 46, "0123"))
+    ).code == "0123"
 
 
 async def test_add_refuses_a_temporary_code() -> None:
     lock = FakeSense()
     with pytest.raises(InvalidCodeError, match="temporary"):
-        await (await codes_on(lock)).add(NewAccessCode("Bob", "0123", WEEKEND))
+        await (await backend_on(lock)).add_access_code(
+            LOCK, NewAccessCode("Bob", "0123", WEEKEND)
+        )
+    assert lock.changes == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        RecurringSchedule(start_hour=24),
+        RecurringSchedule(end_hour=99),
+        RecurringSchedule(end_hour=300),
+        RecurringSchedule(start_minute=60),
+        RecurringSchedule(end_minute=-1),
+    ],
+)
+@pytest.mark.parametrize("second", [False, True])
+async def test_add_refuses_a_time_that_does_not_exist(bad: Any, second: bool) -> None:
+    lock = FakeSense()
+    schedule = MultiRecurringSchedule(SUNDAY, bad) if second else bad
+    with pytest.raises(InvalidCodeError, match="time"):
+        await (await backend_on(lock)).add_access_code(
+            LOCK, NewAccessCode("Bob", "0123", schedule)
+        )
     assert lock.changes == []
 
 
 async def test_delete_uses_the_digits_that_the_lock_has_now() -> None:
     lock = FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 9876))
-    codes = await codes_on(lock)
-    old = (await codes.get_all())[0]
+    ble = await backend_on(lock)
+    old = (await ble.get_access_codes(LOCK))[0]
     # Ann gets new digits, and Bob gets the digits that Ann had.
     lock.records = [stored(1, "Ann", 1111), stored(2, "Bob", 42)]
-    await codes.delete(old)
+    await ble.delete_access_code(old)
     assert lock.records == [stored(2, "Bob", 42)]
 
 
 async def test_delete_refuses_digits_that_two_codes_have() -> None:
     lock = FakeSense(stored(1, "Ann", 42), stored(2, "Bob", 42))
-    codes = await codes_on(lock)
-    ann = (await codes.get_all())[0]
+    ble = await backend_on(lock)
+    ann = (await ble.get_access_codes(LOCK))[0]
     with pytest.raises(BleSessionError, match="same digits"):
-        await codes.delete(ann)
+        await ble.delete_access_code(ann)
     assert lock.changes == []
 
 
 async def test_delete_ignores_a_code_that_is_gone() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
-    codes = await codes_on(lock)
-    code = (await codes.get_all())[0]
+    ble = await backend_on(lock)
+    code = (await ble.get_access_codes(LOCK))[0]
     lock.records = [stored(2, "Bob", 42)]
-    await codes.delete(code)
+    await ble.delete_access_code(code)
     assert lock.changes == []
 
 
 async def test_reports_a_change_that_cannot_be_confirmed() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     lock.fail_reads_after_change = True
-    codes = await codes_on(lock)
+    ble = await backend_on(lock)
     with pytest.raises(BleSessionError, match="could not be confirmed"):
-        await codes.add(NewAccessCode("Bob", "0123"))
+        await ble.add_access_code(LOCK, NewAccessCode("Bob", "0123"))
 
 
 async def test_reports_a_change_that_did_not_happen() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     lock.ignore_changes = True
-    codes = await codes_on(lock)
-    ann = (await codes.get_all())[0]
+    ble = await backend_on(lock)
+    ann = (await ble.get_access_codes(LOCK))[0]
     with pytest.raises(BleSessionError, match="not as expected"):
-        await codes.add(NewAccessCode("Bob", "0123"))
+        await ble.add_access_code(LOCK, NewAccessCode("Bob", "0123"))
     with pytest.raises(BleSessionError, match="not as expected"):
-        await codes.delete(ann)
+        await ble.delete_access_code(ann)
     assert lock.changes == [0, 1]
 
 
 async def test_a_refused_change_raises_the_error_of_the_lock() -> None:
     lock = FakeSense(stored(1, "Ann", 42))
     lock.refuse_changes = True
-    codes = await codes_on(lock)
-    ann = (await codes.get_all())[0]
+    ble = await backend_on(lock)
+    ann = (await ble.get_access_codes(LOCK))[0]
     with pytest.raises(UWeaveError):
-        await codes.add(NewAccessCode("Bob", "0123"))
+        await ble.add_access_code(LOCK, NewAccessCode("Bob", "0123"))
     with pytest.raises(UWeaveError):
-        await codes.delete(ann)
+        await ble.delete_access_code(ann)
     assert lock.changes == [0, 1]

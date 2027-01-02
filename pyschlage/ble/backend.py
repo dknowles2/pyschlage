@@ -28,11 +28,13 @@ from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 
 from ..aio.backend import Setting
+from ..aio.code import AccessCode, NewAccessCode
 from ..aio.lock import Lock
 from ..device import AlarmMode, BatteryState, DoorState, LockState, OperatingMode
 from ..exceptions import BleSessionError, UWeaveError
 from ..lock import DualDoorConfig, lock_state_booleans
 from . import framing, uweave
+from ._access_codes import SenseAccessCodes
 from .session import CatMinter, Session
 
 UWEAVE_SERVICE = "883f45ec-14cb-46aa-9864-9a4e782b33d0"
@@ -260,9 +262,17 @@ class BleBackend:
     Bluetooth.
 
     This class has only the operations that the lock itself can do. The cloud
-    service keeps access codes, logs, users and notifications. Use
-    :class:`pyschlage.aio.Schlage` for those. For the access codes of a Sense
-    BE479, use :class:`SenseAccessCodes`.
+    service keeps logs, users and notifications. Use
+    :class:`pyschlage.aio.Schlage` for those.
+
+    The access code methods support only a Sense BE479. They ask the lock for
+    its model first and refuse all others. Use the cloud service for the access
+    codes of other models.
+
+    Use one backend for each session. A session can send only 255 records. A
+    read of the access codes uses one record for each code. To add or delete a
+    code, the backend reads all codes two times. Thus, open a new session
+    regularly.
     """
 
     def __init__(self, session: Session, user_id: str) -> None:
@@ -275,6 +285,7 @@ class BleBackend:
         """
         self._session = session
         self._user_id = user_id
+        self._access_codes = SenseAccessCodes(session)
 
     async def set_locked(self, lock: Lock, locked: bool) -> Lock:
         """Locks or unlocks the device.
@@ -346,6 +357,67 @@ class BleBackend:
             uweave.TRAIT_LOCK_CONFIG, attribute, value, self._user_id
         )
         return replace(lock, **{setting.value: field_type(value)})
+
+    async def get_access_codes(self, lock: Lock) -> list[AccessCode]:
+        """Reads the access codes that the lock stores.
+
+        The lock does not store
+        :attr:`~pyschlage.aio.AccessCode.notify_on_use`, so it is always False.
+
+        :param lock: The lock to read codes from.
+        :type lock: pyschlage.aio.Lock
+        :rtype: list[pyschlage.aio.AccessCode]
+        :raise pyschlage.exceptions.BleSessionError: When the session is not
+            open, the lock is not a BE479, or a record is not valid.
+        :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
+        """
+        return await self._access_codes.get_all(lock.device_id)
+
+    async def add_access_code(self, lock: Lock, code: NewAccessCode) -> AccessCode:
+        """Adds an access code, then reads the codes again to confirm it.
+
+        After :class:`~pyschlage.exceptions.BleSessionError` or
+        :class:`~pyschlage.exceptions.UWeaveError`, the lock can have the new
+        code. Open a new session and call :meth:`get_access_codes` to see.
+
+        :param lock: The lock to add the code to.
+        :type lock: pyschlage.aio.Lock
+        :param code: The access code to add.
+        :type code: pyschlage.aio.NewAccessCode
+        :rtype: pyschlage.aio.AccessCode
+        :raise pyschlage.exceptions.InvalidCodeError: When the code is not
+            digits only, does not have the number of digits that the lock
+            uses, or has the same digits as another code. Also when the
+            name is longer than 48 bytes in UTF-8, the schedule is a
+            :class:`~pyschlage.code.TemporarySchedule`, or the schedule has a
+            time that does not exist.
+        :raise pyschlage.exceptions.BleSessionError: When the session is not
+            open or the connection fails, the lock is not a BE479, or the lock
+            accepted the code but it could not be confirmed.
+        :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
+        """
+        return await self._access_codes.add(lock.device_id, code)
+
+    async def delete_access_code(self, code: AccessCode) -> None:
+        """Deletes an access code, then reads the codes again to confirm it.
+
+        This method finds the code by its ID. If the connected lock does not
+        have the code, this method does nothing. Thus, make sure that the code
+        is from this lock.
+
+        After :class:`~pyschlage.exceptions.BleSessionError` or
+        :class:`~pyschlage.exceptions.UWeaveError`, the code can still work.
+        Open a new session and call :meth:`get_access_codes` to see.
+
+        :param code: The access code to delete.
+        :type code: pyschlage.aio.AccessCode
+        :raise pyschlage.exceptions.BleSessionError: When the session is not
+            open or the connection fails, the lock is not a BE479, another
+            code has the same digits, or the lock accepted the command but it
+            could not be confirmed.
+        :raise pyschlage.exceptions.UWeaveError: When the lock reports a failure.
+        """
+        await self._access_codes.delete(code)
 
 
 ALLEGION_COMPANY_ID = 0x013B

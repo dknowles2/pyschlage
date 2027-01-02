@@ -217,8 +217,8 @@ snapshots, so the result does not show which backend was used. A backend has
 only the operations that all backends can do. Access codes, logs, users,
 notifications and maintenance commands are not among them, so they are on
 :class:`Schlage <pyschlage.aio.Schlage>`. Only a Sense BE479 also has its access
-codes available over Bluetooth, with
-:class:`SenseAccessCodes <pyschlage.ble.SenseAccessCodes>`.
+codes available over Bluetooth, through
+:class:`BleBackend <pyschlage.ble.BleBackend>`.
 
 .. autoclass:: pyschlage.aio.LockBackend
    :members:
@@ -378,23 +378,21 @@ Access codes on a Sense BE479
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A locally paired Sense has no cloud service to manage its access codes. Use
-:class:`SenseAccessCodes <pyschlage.ble.SenseAccessCodes>` with an open session.
-It refuses all other models.
+:class:`BleBackend <pyschlage.ble.BleBackend>` with an open session. Its access
+code methods have the same signatures as the methods of
+:class:`Schlage <pyschlage.aio.Schlage>`. They refuse all other models.
 
 .. code-block:: python
 
-    from pyschlage.aio import NewAccessCode
-    from pyschlage.ble import SenseAccessCodes
+    from pyschlage.aio import Lock, NewAccessCode
+    from pyschlage.ble import BleBackend
 
-    codes = SenseAccessCodes(session, device_id="front-door")
-    added = await codes.add(NewAccessCode(name="Guest", code="0123"))
-    for code in await codes.get_all():
+    ble = BleBackend(session, user_id)
+    lock = Lock(device_id="front-door")
+    added = await ble.add_access_code(lock, NewAccessCode(name="Guest", code="0123"))
+    for code in await ble.get_access_codes(lock):
         print(code.name)
-    await codes.delete(added)
-
-.. autoclass:: pyschlage.ble.SenseAccessCodes
-   :members:
-   :special-members: __init__
+    await ble.delete_access_code(added)
 
 Bluetooth connection and session API
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
