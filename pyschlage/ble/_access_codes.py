@@ -28,8 +28,6 @@ _MAX_NAME_BYTES = 48
 
 _NO_SCHEDULE = bytes(5)
 
-_RECORD_KEYS = {uweave.CODE_ID, uweave.CODE_NAME, uweave.CODE_VALUE}
-
 
 def _schedule_to_bytes(schedule: dict[str, Any]) -> bytes:
     """Returns the five bytes that the lock stores for a recurring schedule."""
@@ -218,13 +216,15 @@ class SenseAccessCodes:
         codes: dict[str, AccessCode] = {}
         more = True
         while more:
-            record = await self._session.call(uweave.read_access_code())
+            try:
+                record = await self._session.call(uweave.read_access_code())
+            except UWeaveError as ex:
+                if codes or ex.code != uweave.ERROR_NO_ACCESS_CODES:
+                    raise
+                break
             if not isinstance(record, dict):
                 raise BleSessionError("the lock sent an access code that is not valid")
             more = bool(record.get(uweave.CODE_MORE))
-            if not codes and not more and _RECORD_KEYS.isdisjoint(record):
-                # A lock with no codes sends a map that is not a record.
-                break
             code = _from_record(record, length, device_id)
             if code.access_code_id in codes:
                 raise BleSessionError("the lock sent the same access code two times")

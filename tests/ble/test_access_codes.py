@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
+from unittest import mock
 import uuid
 
 import cbor2
@@ -58,12 +59,15 @@ def stored(number: int, name: str, value: int, **extra: Any) -> dict[int, Any]:
 # The reply of a BE479 when you delete digits that no code has.
 NOT_FOUND = {2: 2, 17: {4: 2, 18: {4: 2563, 5: ""}}}
 
+# The reply of a BE479 when you read a code and it has none.
+NO_CODES = {2: 4, 17: {4: 2, 18: {4: 2567, 5: ""}}}
+
 
 class FakeSense(FakeLock):
     """A lock that stores access codes and has one read position.
 
     The replies have the same form as the replies of a BE479CEN619 with firmware
-    4.31.0. Only the reply of a lock with no codes is a guess.
+    4.31.0.
     """
 
     def __init__(self, *records: dict[int, Any], model: Any = "BE479CEN619") -> None:
@@ -76,7 +80,6 @@ class FakeSense(FakeLock):
         self.fail_reads_after_change = False
         self.ignore_changes = False
         self.refuse_changes = False
-        self.empty_reply: dict[int, Any] = {}
 
     async def write(self, record: bytes) -> None:
         if self._key:
@@ -102,6 +105,8 @@ class FakeSense(FakeLock):
             or (self.refuse_changes and params[1] in (0, 1))
         ):
             return NOT_FOUND
+        if result is NO_CODES:
+            return NO_CODES
         return {2: 3, 17: {4: 0, 17: result}}
 
     def _result(self, params: dict[int, Any]) -> Any:
@@ -130,7 +135,7 @@ class FakeSense(FakeLock):
 
     def _next(self) -> Any:
         if not self.records:
-            return self.empty_reply
+            return NO_CODES
         record = self.records[self.position]
         if not isinstance(record, dict):
             return record
@@ -183,11 +188,27 @@ async def test_reads_the_dates_of_a_code() -> None:
     ].schedule == WEEKEND
 
 
-@pytest.mark.parametrize("reply", [{}, {4: 0}, {10: 0}])
-async def test_reads_a_lock_without_codes(reply: dict[int, Any]) -> None:
-    lock = FakeSense()
-    lock.empty_reply = reply
-    assert await (await backend_on(lock)).get_access_codes(LOCK) == []
+async def test_reads_a_lock_without_codes() -> None:
+    assert await (await backend_on(FakeSense())).get_access_codes(LOCK) == []
+
+
+async def test_adds_the_first_code_and_deletes_the_last() -> None:
+    ble = await backend_on(FakeSense())
+    added = await ble.add_access_code(LOCK, NewAccessCode("Ann", "0042"))
+    assert await ble.get_access_codes(LOCK) == [added]
+    await ble.delete_access_code(added)
+    assert await ble.get_access_codes(LOCK) == []
+
+
+async def test_a_list_that_stops_early_is_not_an_empty_lock() -> None:
+    lock = FakeSense(stored(1, "Ann", 42, _10=1))
+    ble = await backend_on(lock)
+    replies = [lock.records[0], NO_CODES]
+    with (
+        mock.patch.object(lock, "_next", side_effect=replies),
+        pytest.raises(UWeaveError, match="2567"),
+    ):
+        await ble.get_access_codes(LOCK)
 
 
 async def test_reads_at_the_same_time_do_not_share_the_position() -> None:
@@ -227,7 +248,11 @@ async def test_refuses_a_bad_code_length(length: Any) -> None:
     "record",
     [
         7,
+        {},
+        {4: 0},
+        {10: 0},
         {10: 1},
+        {3: ALL_DAY, 4: bytes(5), 5: 0},
         {1: "Ann", 2: 4271, 3: ALL_DAY, 4: bytes(5), 5: 0},
         {0: b"short", 1: "Ann", 2: 4271, 3: ALL_DAY, 4: bytes(5), 5: 0},
         {0: bytes(16), 1: "Ann", 2: 4271, 4: bytes(5), 5: 0},

@@ -242,6 +242,9 @@ CODE_ACTIVATION = 6
 CODE_EXPIRATION = 7
 CODE_MORE = 10
 
+# A BE479 with no access codes sends this error when you read one.
+ERROR_NO_ACCESS_CODES = 2567
+
 CODE_ALWAYS = (0, 0xFFFFFFFF)
 """The activation and expiration of an access code that has no dates."""
 
@@ -373,8 +376,8 @@ def command_result(result: Any) -> Any:
     the envelope has no error, and then report in this object that the command
     failed or did not finish.
 
-    We did not see a lock do this. This function follows libuweave. If the
-    result has no state, the command is done. If the result is not a command
+    A BE479 does this when you read or delete an access code that it does not
+    have. If the result has no state, the command is done. If the result is not a command
     object, this function returns it unchanged.
 
     :param result: The envelope's result, as :func:`decode_response` returns
