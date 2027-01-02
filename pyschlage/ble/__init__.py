@@ -16,8 +16,8 @@ write that was then set back.
 
 We tested local pairing, ownership and reconnection on a Sense BE479
 through an ESPHome Bluetooth proxy. Neither Encode model asked for a new
-CAT during testing. This package does not support access codes or logs
-over Bluetooth.
+CAT during testing. :class:`BleBackend` manages the access codes of a BE479.
+This package does not support access codes on other models, or logs.
 
 ``scripts/ble_probe.py`` in the repository runs the protocol on a real lock one
 stage at a time. It does not change the lock unless you tell it to.

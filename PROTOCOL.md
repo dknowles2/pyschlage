@@ -1658,14 +1658,15 @@ bolt position. We did not find out what made the lock stop accepting the first
 CAT. In libuweave, a restart of the lock has this effect.
 
 **Minting a fresh CAT** remains untested. The flag at byte 4 of the step 1
-reply was `0` on every attempt against both Encode models. Access codes and
-logs are not implemented over Bluetooth.
+reply was `0` on every attempt against both Encode models. Access codes over
+Bluetooth are implemented only for a BE479. Logs are not implemented.
 
-**We read access codes over Bluetooth on one model. The rest of that trait
+**We read access codes over Bluetooth on two models. The rest of that trait
 is dangerous.** We read two real records from a BE499WB2, with all field ids
-present. Four of the six attributes of the trait write. One of them deletes
-all codes on the lock. The method that you send seems to have no effect.
-Our tests on this trait deleted all codes on a lock. Read
+present. We read 11 records from a BE479CEN619, without field ids `6` and `7`.
+Four of the six attributes of the trait write. One of them deletes all codes on
+the lock. The method that you send seems to have no effect. Our tests on this
+trait deleted all codes on a lock. Read
 [Traits and attribute IDs](#traits-and-attribute-ids) before you send
 anything to trait 4, or to trait 3, which has a factory reset.
 
@@ -2344,6 +2345,26 @@ We confirmed this on a BE499WB2. All ten ids were in a real record. Field 2
 matched a code on the account. Each schedule had five bytes. `8` was equal to
 the code length of the lock. A code with no dates had `6: 0` and
 `7: 4294967295`.
+
+A BE479 sends fewer keys. Records from a BE479CEN619 had no keys `6`, `7` or
+`8`. We added a code with an activation and an expiration. The lock accepted
+it, but the record that it sent back had no dates. Thus, do not use dates on a
+BE479: the code possibly works at all times. The lock kept one and two weekly
+schedules correctly. Its key `10` was `1` for each record but the last, so it is
+a flag and not a count. We also added and deleted codes, and the other codes did
+not change.
+
+A BE479CEN619 with no codes answers the select with `0`, and then answers the read
+with command error `2567`: `{4: 2, 18: {4: 2567, 5: ""}}`. With one code or more,
+it answers the select with `1`. If you delete a code that it does not have, it
+sends command error `2563`.
+
+A BE479CEN619 keeps 48 bytes of a name, in UTF-8. **Do not send a longer name.**
+The lock accepts it, but byte 49 replaces the low byte of the code. We sent the
+code `2448` with a name of 49 bytes that ended in `ab`, and the lock stored
+`2475` (`0x990` became `0x9ab`). Thus, a code works that the user did not choose.
+The lock also cuts a character that crosses the limit, so the name that it sends
+back is not always valid UTF-8. It kept a name of 48 bytes in full.
 
 Thus, **the lock stores the friendly name**. The cloud does not add it. The
 app writes keys 6 and 7 only when an activation and an expiration are both

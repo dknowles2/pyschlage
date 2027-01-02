@@ -163,11 +163,19 @@ class Session:
         self._mint_cat = mint_cat
         self._cipher: crypto.RecordCipher | None = None
         self._turn = asyncio.Lock()
+        # The lock has one read position for its access codes. Hold this during
+        # a full read, so that two readers do not each get only some codes.
+        self._access_code_turn = asyncio.Lock()
 
     @property
     def is_open(self) -> bool:
         """Whether the session has been established."""
         return self._cipher is not None
+
+    @property
+    def records_left(self) -> int:
+        """How many more records this session can send. 0 if it is not open."""
+        return self._cipher.records_left if self._cipher is not None else 0
 
     async def open(
         self,

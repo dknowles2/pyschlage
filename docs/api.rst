@@ -215,8 +215,10 @@ The backend connects to the lock to change it. The library can use the cloud
 service or a direct Bluetooth LE connection. Both backends take and return
 snapshots, so the result does not show which backend was used. A backend has
 only the operations that all backends can do. Access codes, logs, users,
-notifications and maintenance commands are available only from the cloud, so
-they are on :class:`Schlage <pyschlage.aio.Schlage>`.
+notifications and maintenance commands are not among them, so they are on
+:class:`Schlage <pyschlage.aio.Schlage>`. Only a Sense BE479 also has its access
+codes available over Bluetooth, through
+:class:`BleBackend <pyschlage.ble.BleBackend>`.
 
 .. autoclass:: pyschlage.aio.LockBackend
    :members:
@@ -255,8 +257,8 @@ Bluetooth LE
    - We have not seen a lock ask for a new Cloud Access Token. We tested that
      path only to the point where a lock refused a token that it did not ask
      for.
-   - Access codes are intentionally not available over Bluetooth. Use the
-     cloud service for them.
+   - Access codes are available over Bluetooth only on a Sense BE479. On
+     other models, use the cloud service for them.
    - A lock does not always accept a new connection immediately after an
      authorized session. If you connect again immediately, be ready to retry.
 
@@ -371,6 +373,26 @@ claim and the checkpoint has the credentials that you need.
 
 .. autoclass:: pyschlage.ble.Pairing
    :members:
+
+Access codes on a Sense BE479
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A locally paired Sense has no cloud service to manage its access codes. Use
+:class:`BleBackend <pyschlage.ble.BleBackend>` with an open session. Its access
+code methods have the same signatures as the methods of
+:class:`Schlage <pyschlage.aio.Schlage>`. They refuse all other models.
+
+.. code-block:: python
+
+    from pyschlage.aio import Lock, NewAccessCode
+    from pyschlage.ble import BleBackend
+
+    ble = BleBackend(session, user_id)
+    lock = Lock(device_id="front-door")
+    added = await ble.add_access_code(lock, NewAccessCode(name="Guest", code="0123"))
+    for code in await ble.get_access_codes(lock):
+        print(code.name)
+    await ble.delete_access_code(added)
 
 Bluetooth connection and session API
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
